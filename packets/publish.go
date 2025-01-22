@@ -28,6 +28,10 @@ type PublishPacket struct {
 	FixedHeader
 	TopicName string
 	MessageID uint16
+
+	Clock     uint64
+	PublicKey []byte
+	Signature []byte
 	Payload   []byte
 }
 

@@ -55,6 +55,7 @@ var PacketNames = map[uint8]string{
 
 // Below are the constants assigned to each of the MQTT packet types
 const (
+	Varbytes    = 0
 	Connect     = 1
 	Connack     = 2
 	Publish     = 3

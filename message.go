@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
+	blst "github.com/supranational/blst/bindings/go"
 )
 
 // Message defines the externals that a message implementation must support
@@ -89,6 +90,12 @@ func messageFromPublish(p *packets.PublishPacket, ack func()) Message {
 	}
 }
 
+func SignPayload(secret *blst.SecretKey, payload []byte) []byte {
+	var dstMinSig = []byte("BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_")
+	sig := new(SignatureMinSig).Sign(secret, payload, dstMinSig)
+	return sig.Compress()
+}
+
 func newConnectMsgFromOptions(options *ClientOptions, broker *url.URL) *packets.ConnectPacket {
 	m := packets.NewControlPacket(packets.Connect).(*packets.ConnectPacket)
 
@@ -123,6 +130,13 @@ func newConnectMsgFromOptions(options *ClientOptions, broker *url.URL) *packets.
 			m.PasswordFlag = true
 			m.Password = []byte(password)
 		}
+	}
+
+	if options.SecretKey != nil {
+		m.ChkFlag = true
+		m.ChkScheme = options.ChkScheme
+		m.PublicKey = options.PublicKey
+		m.Signature = SignPayload(options.SecretKey, m.PublicKey)
 	}
 
 	m.Keepalive = uint16(options.KeepAlive)

@@ -201,7 +201,18 @@ func startIncomingComms(conn io.Reader,
 			switch m := msg.(type) {
 			case *packets.PingrespPacket:
 				DEBUG.Println(NET, "startIncomingComms: received pingresp")
-				c.pingRespReceived()
+				if !m.Retain {
+					c.pingRespReceived()
+				} else if m.MessageID != 0 {
+					DEBUG.Println(NET, "startIncomingComms: received multiackreq")
+					// TODO Callback Lode
+					token := c.getToken(m.MessageID)
+					if t, ok := token.(*ChkMultiAckToken); ok {
+						DEBUG.Println(NET, "startIncomingComms: received multiackreq token", t)
+					}
+					token.flowComplete()
+					c.freeID(m.MessageID)
+				}
 			case *packets.SubackPacket:
 				DEBUG.Println(NET, "startIncomingComms: received suback, id:", m.MessageID)
 				token := c.getToken(m.MessageID)
@@ -447,7 +458,7 @@ func startComms(conn net.Conn, // Network connection (must be active)
 // WARNING the function returned must not be called if the comms routine is shutting down or not running
 // (it needs outgoing comms in order to send the acknowledgement). Currently this is only called from
 // matchAndDispatch which will be shutdown before the comms are
-func ackFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket) func() {
+func ackFunc(client *client, oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket) func() {
 	return func() {
 		switch packet.Qos {
 		case 2:

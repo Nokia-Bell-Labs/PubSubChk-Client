@@ -17,6 +17,8 @@
 package packets
 
 import (
+	"bytes"
+	"fmt"
 	"io"
 )
 
@@ -24,15 +26,29 @@ import (
 // Pingreq MQTT packet
 type PingreqPacket struct {
 	FixedHeader
+
+	MessageID uint16
+	Topics    []string
 }
 
 func (pr *PingreqPacket) String() string {
-	return pr.FixedHeader.String()
+	return fmt.Sprintf("%s MessageID: %d", pr.FixedHeader, pr.MessageID)
 }
 
 func (pr *PingreqPacket) Write(w io.Writer) error {
+	var body bytes.Buffer
+	var err error
+
+	if pr.Retain { // Use Retain field to store ChkFlag
+		body.Write(encodeUint16(pr.MessageID))
+		for _, topic := range pr.Topics {
+			body.Write(encodeString(topic))
+		}
+	}
+	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()
-	_, err := packet.WriteTo(w)
+	packet.Write(body.Bytes())
+	_, err = packet.WriteTo(w)
 
 	return err
 }
@@ -40,11 +56,22 @@ func (pr *PingreqPacket) Write(w io.Writer) error {
 // Unpack decodes the details of a ControlPacket after the fixed
 // header has been read
 func (pr *PingreqPacket) Unpack(b io.Reader) error {
-	return nil
+	var err error
+	if err != nil {
+		return nil
+	}
+	if pr.Retain { // Use Retain field to store ChkFlag
+		pr.MessageID, err = decodeUint16(b)
+		for topic, err := decodeString(b); err == nil && topic != ""; topic, err = decodeString(b) {
+			pr.Topics = append(pr.Topics, topic)
+		}
+	}
+
+	return err
 }
 
 // Details returns a Details struct containing the Qos and
 // MessageID of this ControlPacket
 func (pr *PingreqPacket) Details() Details {
-	return Details{Qos: 0, MessageID: 0}
+	return Details{Qos: 0, MessageID: pr.MessageID}
 }

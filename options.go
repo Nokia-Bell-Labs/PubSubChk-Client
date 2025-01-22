@@ -28,7 +28,14 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	blst "github.com/supranational/blst/bindings/go"
 )
+
+type PublicKeyMinSig = blst.P2Affine
+type SignatureMinSig = blst.P1Affine
+type AggregateSignatureMinSig = blst.P1Aggregate
+type AggregatePublicKeyMinSig = blst.P2Aggregate
 
 // CredentialsProvider allows the username and password to be updated
 // before reconnecting. It should return the current username and password.
@@ -72,6 +79,10 @@ type ClientOptions struct {
 	ClientID                string
 	Username                string
 	Password                string
+	ChkScheme               string       // PubSubChk
+	SecretKey               *blst.Scalar // PubSubChk
+	PublicKey               []byte       // PubSubChk
+	AllowedPublishersKeys   []string     // PubSubChk
 	CredentialsProvider     CredentialsProvider
 	CleanSession            bool
 	Order                   bool
@@ -109,19 +120,22 @@ type ClientOptions struct {
 
 // NewClientOptions will create a new ClientClientOptions type with some
 // default values.
-//   Port: 1883
-//   CleanSession: True
-//   Order: True (note: it is recommended that this be set to FALSE unless order is important)
-//   KeepAlive: 30 (seconds)
-//   ConnectTimeout: 30 (seconds)
-//   MaxReconnectInterval 10 (minutes)
-//   AutoReconnect: True
+//
+//	Port: 1883
+//	CleanSession: True
+//	Order: True (note: it is recommended that this be set to FALSE unless order is important)
+//	KeepAlive: 30 (seconds)
+//	ConnectTimeout: 30 (seconds)
+//	MaxReconnectInterval 10 (minutes)
+//	AutoReconnect: True
 func NewClientOptions() *ClientOptions {
 	o := &ClientOptions{
 		Servers:                 nil,
 		ClientID:                "",
 		Username:                "",
 		Password:                "",
+		ChkScheme:               "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_",
+		SecretKey:               nil,
 		CleanSession:            true,
 		Order:                   true,
 		WillEnabled:             false,
@@ -205,6 +219,16 @@ func (o *ClientOptions) SetUsername(u string) *ClientOptions {
 // be sent in plaintext across the wire.
 func (o *ClientOptions) SetPassword(p string) *ClientOptions {
 	o.Password = p
+	return o
+}
+
+// SetSecretKey will prepare the secret BLS key, derive the public key to be
+// used by this client when connecting to the MQTT broker. Note: without the
+// use of SSL/TLS, the public key will be sent in plaintext across the wire.
+func (o *ClientOptions) SetSecretKey(secretKey []byte) *ClientOptions {
+	o.SecretKey = new(blst.SecretKey).Deserialize(secretKey)
+	publicKey := new(PublicKeyMinSig).From(o.SecretKey)
+	o.PublicKey = publicKey.Compress()
 	return o
 }
 
@@ -450,6 +474,7 @@ func (o *ClientOptions) SetCustomOpenConnectionFn(customOpenConnectionFn OpenCon
 }
 
 // SetAutoAckDisabled enables or disables the Automated Acking of Messages received by the handler.
+//
 //	By default it is set to false. Setting it to true will disable the auto-ack globally.
 func (o *ClientOptions) SetAutoAckDisabled(autoAckDisabled bool) *ClientOptions {
 	o.AutoAckDisabled = autoAckDisabled

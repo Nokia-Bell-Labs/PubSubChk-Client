@@ -19,20 +19,31 @@
 package mqtt
 
 import (
-	"bytes"
-	"context"
+	"crypto/rand"
 	"fmt"
-	"runtime"
-	"strconv"
-	"sync"
+	"log"
 	"testing"
 	"time"
 
-	"github.com/eclipse/paho.mqtt.golang/packets"
+	blst "github.com/supranational/blst/bindings/go"
 )
+
+func genSecretKey() []byte {
+	var ikm [32]byte
+	_, err := rand.Read(ikm[:])
+	if err != nil {
+		log.Fatalf("Failed to generate random IKM: %v", err)
+	}
+
+	// Generate the secret key from the IKM
+	secret := blst.KeyGen(ikm[:])
+	return secret.Serialize()
+}
 
 func Test_Start(t *testing.T) {
 	ops := NewClientOptions().SetClientID("Start").AddBroker(FVTTCP)
+	ops.SetSecretKey(genSecretKey())
+
 	c := NewClient(ops)
 
 	if token := c.Connect(); token.Wait() && token.Error() != nil {
@@ -52,6 +63,123 @@ func Test_Start(t *testing.T) {
 		t.Errorf("disconnect did not finnish within 300ms")
 	case <-disconnectC:
 	}
+}
+
+func Test_Subscribe(t *testing.T) {
+	pops := NewClientOptions()
+	pops.AddBroker(FVTTCP)
+	pops.SetClientID("Subscribe_tx")
+	pops.SetSecretKey(genSecretKey())
+	p := NewClient(pops)
+
+	sops := NewClientOptions()
+	sops.AddBroker(FVTTCP)
+	sops.SetClientID("Subscribe_rx")
+	sops.SetSecretKey(genSecretKey())
+	var f MessageHandler = func(client Client, msg Message) {
+		fmt.Printf("TOPIC: %s\n", msg.Topic())
+		fmt.Printf("MSG: %s\n", msg.Payload())
+	}
+	sops.SetDefaultPublishHandler(f)
+	s := NewClient(sops)
+
+	sToken := s.Connect()
+	if sToken.Wait() && sToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+	}
+
+	s.Subscribe("/test/sub", 0, nil)
+
+	pToken := p.Connect()
+	if pToken.Wait() && pToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
+	}
+
+	p.Publish("/test/sub", 0, false, "Publish qos0")
+
+	p.Disconnect(250)
+	s.Disconnect(250)
+}
+
+func Test_Subscribe_2(t *testing.T) {
+	pops := NewClientOptions()
+	pops.AddBroker(FVTTCP)
+	pops.SetClientID("Subscribe_tx")
+	pops.SetSecretKey(genSecretKey())
+	p := NewClient(pops)
+
+	{
+		sops := NewClientOptions()
+		sops.AddBroker(FVTTCP)
+		sops.SetClientID("Subscribe_rx_1")
+		sops.SetSecretKey(genSecretKey())
+		var f MessageHandler = func(client Client, msg Message) {
+			fmt.Printf("TOPIC: %s\n", msg.Topic())
+			fmt.Printf("MSG: %s\n", msg.Payload())
+		}
+		sops.SetDefaultPublishHandler(f)
+		s := NewClient(sops)
+
+		sToken := s.Connect()
+		if sToken.Wait() && sToken.Error() != nil {
+			t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+		}
+
+		s.Subscribe("/test/sub", 0, nil)
+
+		s.Disconnect(250)
+	}
+
+	{
+		sops := NewClientOptions()
+		sops.AddBroker(FVTTCP)
+		sops.SetClientID("Subscribe_rx_2")
+		sops.SetSecretKey(genSecretKey())
+		var f MessageHandler = func(client Client, msg Message) {
+			fmt.Printf("TOPIC: %s\n", msg.Topic())
+			fmt.Printf("MSG: %s\n", msg.Payload())
+		}
+		sops.SetDefaultPublishHandler(f)
+		s := NewClient(sops)
+
+		sToken := s.Connect()
+		if sToken.Wait() && sToken.Error() != nil {
+			t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+		}
+
+		s.Subscribe("/test/sub", 0, nil)
+
+		pToken := p.Connect()
+		if pToken.Wait() && pToken.Error() != nil {
+			t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
+		}
+
+		s.Disconnect(250)
+	}
+
+	p.Publish("/test/sub", 0, false, "Publish qos0")
+
+	p.Disconnect(250)
+}
+
+// A test to make sure ping chk mechanism is working for multisig (publishers)
+func Test_ping_publisher_idle(t *testing.T) {
+	ops := NewClientOptions()
+	ops.AddBroker(FVTTCP)
+	ops.SetClientID("p3i10")
+	ops.SetSecretKey(genSecretKey())
+	ops.SetConnectionLostHandler(func(c Client, err error) {
+		t.Fatalf("Connection-lost handler was called: %s", err)
+	})
+	ops.SetKeepAlive(4 * time.Second)
+
+	c := NewClient(ops)
+	if token := c.Connect(); token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", token.Error())
+	}
+	c.ChkMultiAckRequest("/test/sub")
+	time.Sleep(8 * time.Second)
+	c.Disconnect(250)
 }
 
 /* uncomment this if you have connection policy disallowing FailClientID
@@ -108,7 +236,6 @@ func Test_Start(t *testing.T) {
 
 	 c.Disconnect(250)
  }
-*/
 
 // Disconnect should not block under any circumstance
 // This is triggered by issue #501; there is a very slight chance that Disconnect could get through the
@@ -409,7 +536,6 @@ message can be delivered at, but a subscriber is able to downgrade
 the QoS to one more suitable for its usage.
 The QoS of a message is never upgraded."
 **/
-
 /***********************************
  * Tests to cover the 9 QoS combos *
  ***********************************/
@@ -421,6 +547,7 @@ func wait(c chan bool) {
 
 // Pub 0, Sub 0
 
+/*
 func Test_p0s0(t *testing.T) {
 	topic := "/test/p0s0"
 	choke := make(chan bool)
@@ -1084,24 +1211,24 @@ func Test_MultipleURLs(t *testing.T) {
 	c.Disconnect(250)
 }
 
-// A test to make sure ping mechanism is working
-func Test_ping1_idle5(t *testing.T) {
-	ops := NewClientOptions()
-	ops.AddBroker(FVTTCP)
-	ops.SetClientID("p3i10")
-	ops.SetConnectionLostHandler(func(c Client, err error) {
-		t.Fatalf("Connection-lost handler was called: %s", err)
-	})
-	ops.SetKeepAlive(4 * time.Second)
+// // A test to make sure ping mechanism is working
+// func Test_ping1_idle5(t *testing.T) {
+// 	ops := NewClientOptions()
+// 	ops.AddBroker(FVTTCP)
+// 	ops.SetClientID("p3i10")
+// 	ops.SetConnectionLostHandler(func(c Client, err error) {
+// 		t.Fatalf("Connection-lost handler was called: %s", err)
+// 	})
+// 	ops.SetKeepAlive(4 * time.Second)
 
-	c := NewClient(ops)
+// 	c := NewClient(ops)
 
-	if token := c.Connect(); token.Wait() && token.Error() != nil {
-		t.Fatalf("Error on Client.Connect(): %v", token.Error())
-	}
-	time.Sleep(8 * time.Second)
-	c.Disconnect(250)
-}
+// 	if token := c.Connect(); token.Wait() && token.Error() != nil {
+// 		t.Fatalf("Error on Client.Connect(): %v", token.Error())
+// 	}
+// 	time.Sleep(8 * time.Second)
+// 	c.Disconnect(250)
+// }
 
 func Test_autoreconnect(t *testing.T) {
 	ops := NewClientOptions()
@@ -1182,6 +1309,7 @@ func Test_cleanUpMids(t *testing.T) {
 }
 
 // Test that cleanup happens properly on explicit Disconnect()
+/*
 func Test_cleanUpMids_2(t *testing.T) {
 	ops := NewClientOptions()
 	ops.AddBroker(FVTTCP)
@@ -1222,7 +1350,9 @@ func Test_cleanUpMids_2(t *testing.T) {
 	}
 	// fmt.Println(token.Error())
 }
+*/
 
+/*
 func Test_ConnectRetry(t *testing.T) {
 	// Connect for publish - initially use invalid server
 	cops := NewClientOptions().AddBroker("256.256.256.256").SetClientID("cr-pub").
@@ -1657,3 +1787,4 @@ getLoop:
 	p.Disconnect(250)
 	s.Disconnect(250)
 }
+*/

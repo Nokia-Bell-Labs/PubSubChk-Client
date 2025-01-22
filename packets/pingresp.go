@@ -17,6 +17,7 @@
 package packets
 
 import (
+	"bytes"
 	"io"
 )
 
@@ -24,6 +25,10 @@ import (
 // Pingresp MQTT packet
 type PingrespPacket struct {
 	FixedHeader
+
+	ChkFlag    bool
+	MessageID  uint16
+	Signatures [][]byte // List of aggregated signatures
 }
 
 func (pr *PingrespPacket) String() string {
@@ -31,8 +36,20 @@ func (pr *PingrespPacket) String() string {
 }
 
 func (pr *PingrespPacket) Write(w io.Writer) error {
+	var body bytes.Buffer
+	var err error
+
+	if pr.ChkFlag {
+		body.WriteByte(boolToByte(pr.ChkFlag) << 1)
+		body.Write(encodeUint16(pr.MessageID))
+		for _, signature := range pr.Signatures {
+			body.Write(encodeBytes(signature))
+		}
+	}
+	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()
-	_, err := packet.WriteTo(w)
+	packet.Write(body.Bytes())
+	_, err = packet.WriteTo(w)
 
 	return err
 }
@@ -40,11 +57,24 @@ func (pr *PingrespPacket) Write(w io.Writer) error {
 // Unpack decodes the details of a ControlPacket after the fixed
 // header has been read
 func (pr *PingrespPacket) Unpack(b io.Reader) error {
-	return nil
+	var err error
+	options, err := decodeByte(b)
+	if err != nil {
+		return nil
+	}
+	pr.ChkFlag = 1&(options>>1) > 0
+	if pr.ChkFlag {
+		pr.MessageID, err = decodeUint16(b)
+		for signature, err := decodeBytes(b); err == nil && signature != nil; signature, err = decodeBytes(b) {
+			pr.Signatures = append(pr.Signatures, signature)
+		}
+	}
+
+	return err
 }
 
 // Details returns a Details struct containing the Qos and
 // MessageID of this ControlPacket
 func (pr *PingrespPacket) Details() Details {
-	return Details{Qos: 0, MessageID: 0}
+	return Details{Qos: 0, MessageID: pr.MessageID}
 }

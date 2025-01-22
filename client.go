@@ -101,6 +101,12 @@ type Client interface {
 	// Messages published to those topics from other clients will no longer be
 	// received.
 	Unsubscribe(topics ...string) Token
+	// ChkMultiAckRequest starts a new request for an aggregate acknowledgement for a specific topic.
+	// Provide a MessageHandler to be executed when an acknowledgement is provided.
+	ChkMultiAckRequest(topics ...string) Token
+	// ChkLookupRequest starts a new request for a membership lookup. Provide a MessageHandler to be
+	// be executed when a lookup is wanted.
+	// ChkLookupRequest(topics ...string) Token // TODO
 	// AddRoute allows you to add a handler for messages on a specific topic
 	// without making a subscription. For example having a different handler
 	// for parts of a wildcard subscription or for receiving retained messages
@@ -740,6 +746,55 @@ func (c *client) stopCommsWorkers() chan struct{} {
 		close(doneChan)
 	}()
 	return doneChan
+}
+
+// ChkMultiAckRequest will publish a message with the specified topics.
+// Returns a token to track delivery of the message to the broker
+func (c *client) ChkMultiAckRequest(topics ...string) Token {
+	token := newToken(packets.Pingreq).(*ChkMultiAckToken)
+	DEBUG.Println(CLI, "enter ChkMultiAckRequest")
+	if !c.IsConnected() {
+		token.setError(ErrNotConnected)
+		return token
+	}
+	req := packets.NewControlPacket(packets.Pingreq).(*packets.PingreqPacket)
+
+	req.Retain = true
+	req.Topics = make([]string, len(topics))
+	copy(req.Topics, topics)
+
+	if req.MessageID == 0 {
+		mID := c.getID(token)
+		if mID == 0 {
+			token.setError(fmt.Errorf("no message IDs available"))
+			return token
+		}
+		req.MessageID = mID
+		token.messageID = mID
+	}
+
+	switch c.status.ConnectionStatus() {
+	case connecting:
+		DEBUG.Println(CLI, "discarding ChkMultiAckRequest (connecting), topics:", topics)
+	case reconnecting:
+		DEBUG.Println(CLI, "discarding ChkMultiAckRequest (reconnecting), topics:", topics)
+	case disconnecting:
+		DEBUG.Println(CLI, "discarding ChkMultiAckRequest (disconnecting), topics:", topics)
+	default:
+		DEBUG.Println(CLI, "sending ChkMultiAckRequest message, topics:", topics)
+		waitTimeout := c.options.WriteTimeout
+		if waitTimeout == 0 {
+			waitTimeout = time.Second * 30
+		}
+		select {
+		case c.oboundP <- &PacketAndToken{p: req, t: token}:
+		case <-time.After(waitTimeout):
+			token.setError(errors.New("ChkMultiAckRequest was broken by timeout"))
+		}
+	}
+
+	DEBUG.Println(CLI, "exit ChkMultiAckRequest")
+	return token
 }
 
 // Publish will publish a message with the specified QoS and content

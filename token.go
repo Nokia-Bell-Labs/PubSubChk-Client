@@ -132,6 +132,8 @@ func newToken(tType byte) tokenCompletor {
 		return &UnsubscribeToken{baseToken: baseToken{complete: make(chan struct{})}}
 	case packets.Disconnect:
 		return &DisconnectToken{baseToken: baseToken{complete: make(chan struct{})}}
+	case packets.Pingreq:
+		return &ChkMultiAckToken{baseToken: baseToken{complete: make(chan struct{})}}
 	}
 	return nil
 }
@@ -165,6 +167,22 @@ func (c *ConnectToken) SessionPresent() bool {
 type PublishToken struct {
 	baseToken
 	messageID uint16
+}
+
+// ChkMultiToken is an extension of Token containing the extra fields
+// required to provide information about calls to ChkMultiAckRequest()
+type ChkMultiAckToken struct {
+	baseToken
+	messageID uint16
+	subs      []string
+}
+
+// ChkLookupRequest is an extension of Token containing the extra fields
+// required to provide information about calls to ChkLookupRequest()
+type ChkLookupToken struct {
+	baseToken
+	messageID uint16
+	subs      []string
 }
 
 // MessageID returns the MQTT message ID that was assigned to the

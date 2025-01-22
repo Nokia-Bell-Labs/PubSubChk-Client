@@ -34,6 +34,7 @@ type ConnectPacket struct {
 	WillRetain      bool
 	UsernameFlag    bool
 	PasswordFlag    bool
+	ChkFlag         bool
 	ReservedBit     byte
 	Keepalive       uint16
 
@@ -42,6 +43,9 @@ type ConnectPacket struct {
 	WillMessage      []byte
 	Username         string
 	Password         []byte
+	ChkScheme        string
+	PublicKey        []byte
+	Signature        []byte
 }
 
 func (c *ConnectPacket) String() string {
@@ -49,7 +53,7 @@ func (c *ConnectPacket) String() string {
 	if len(c.Password) > 0 {
 		password = "<redacted>"
 	}
-	return fmt.Sprintf("%s protocolversion: %d protocolname: %s cleansession: %t willflag: %t WillQos: %d WillRetain: %t Usernameflag: %t Passwordflag: %t keepalive: %d clientId: %s willtopic: %s willmessage: %s Username: %s Password: %s", c.FixedHeader, c.ProtocolVersion, c.ProtocolName, c.CleanSession, c.WillFlag, c.WillQos, c.WillRetain, c.UsernameFlag, c.PasswordFlag, c.Keepalive, c.ClientIdentifier, c.WillTopic, c.WillMessage, c.Username, password)
+	return fmt.Sprintf("%s protocolversion: %d protocolname: %s cleansession: %t willflag: %t WillQos: %d WillRetain: %t Usernameflag: %t Passwordflag: %t ChfFlag: %t keepalive: %d clientId: %s willtopic: %s willmessage: %s Username: %s Password: %s ChkScheme: %s PublicKey: %s Signature: %s", c.FixedHeader, c.ProtocolVersion, c.ProtocolName, c.CleanSession, c.WillFlag, c.WillQos, c.WillRetain, c.UsernameFlag, c.PasswordFlag, c.ChkFlag, c.Keepalive, c.ClientIdentifier, c.WillTopic, c.WillMessage, c.Username, password, c.ChkScheme, c.PublicKey, c.Signature)
 }
 
 func (c *ConnectPacket) Write(w io.Writer) error {
@@ -58,7 +62,7 @@ func (c *ConnectPacket) Write(w io.Writer) error {
 
 	body.Write(encodeString(c.ProtocolName))
 	body.WriteByte(c.ProtocolVersion)
-	body.WriteByte(boolToByte(c.CleanSession)<<1 | boolToByte(c.WillFlag)<<2 | c.WillQos<<3 | boolToByte(c.WillRetain)<<5 | boolToByte(c.PasswordFlag)<<6 | boolToByte(c.UsernameFlag)<<7)
+	body.WriteByte(boolToByte(c.CleanSession)<<1 | boolToByte(c.WillFlag)<<2 | c.WillQos<<3 | boolToByte(c.WillRetain)<<5 | boolToByte(c.PasswordFlag)<<6 | boolToByte(c.UsernameFlag)<<7 | boolToByte(c.ChkFlag))
 	body.Write(encodeUint16(c.Keepalive))
 	body.Write(encodeString(c.ClientIdentifier))
 	if c.WillFlag {
@@ -70,6 +74,11 @@ func (c *ConnectPacket) Write(w io.Writer) error {
 	}
 	if c.PasswordFlag {
 		body.Write(encodeBytes(c.Password))
+	}
+	if c.ChkFlag {
+		body.Write(encodeString(c.ChkScheme))
+		body.Write(encodeBytes(c.PublicKey))
+		body.Write(encodeBytes(c.Signature))
 	}
 	c.FixedHeader.RemainingLength = body.Len()
 	packet := c.FixedHeader.pack()
