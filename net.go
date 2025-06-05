@@ -22,6 +22,7 @@ package mqtt
 import (
 	"errors"
 	"io"
+	"log"
 	"net"
 	"reflect"
 	"strings"
@@ -200,19 +201,35 @@ func startIncomingComms(conn io.Reader,
 
 			switch m := msg.(type) {
 			case *packets.PingrespPacket:
-				DEBUG.Println(NET, "startIncomingComms: received pingresp")
-				if !m.Retain {
-					c.pingRespReceived()
-				} else if m.MessageID != 0 {
-					DEBUG.Println(NET, "startIncomingComms: received multiackreq")
-					// TODO Callback Lode
-					token := c.getToken(m.MessageID)
-					if t, ok := token.(*ChkMultiAckToken); ok {
-						DEBUG.Println(NET, "startIncomingComms: received multiackreq token", t)
+				if m.Qos == 0 {
+					DEBUG.Println(NET, "startIncomingComms: received pingresp")
+					if !m.Retain {
+						c.pingRespReceived()
+					} else if m.MessageID != 0 {
+						DEBUG.Println(NET, "startIncomingComms: received multiackreq")
+						// TODO Callback Lode PubSubChk
+						token := c.getToken(m.MessageID)
+						if t, ok := token.(*ChkMultiAckToken); ok {
+							DEBUG.Println(NET, "startIncomingComms: received multiackreq token", t)
+						}
+						token.flowComplete()
+						c.freeID(m.MessageID)
 					}
-					token.flowComplete()
-					c.freeID(m.MessageID)
+				} else if m.Qos == 1 {
+					// PubSubChk handle membership proof check
+
+				} else if m.Qos == 2 {
+					// PubSubChk handle multi acks check
 				}
+			case *packets.MembershipCheckrespPacket:
+				//put the packet on a channel as in case of a publish?
+				//TODO
+				//parse the membership proofs - they are in the form topic_string_hash->proof in alphabetical order
+				//take each hash and check if the corresponding topic on the client is there, if not append a blank proof, else append topic string and proof to a map
+				//m.Unpack()
+				results := membershipCheck(c.getTopicHashes(), c.getPubKey(), m.Proofs)
+				log.Println(results)
+
 			case *packets.SubackPacket:
 				DEBUG.Println(NET, "startIncomingComms: received suback, id:", m.MessageID)
 				token := c.getToken(m.MessageID)
@@ -223,7 +240,6 @@ func startIncomingComms(conn io.Reader,
 						t.subResult[t.subs[i]] = qos
 					}
 				}
-
 				token.flowComplete()
 				c.freeID(m.MessageID)
 			case *packets.UnsubackPacket:
@@ -376,6 +392,8 @@ type commsFns interface {
 	persistOutbound(m packets.ControlPacket) // add the packet to the outbound store
 	persistInbound(m packets.ControlPacket)  // add the packet to the inbound store
 	pingRespReceived()                       // Called when a ping response is received
+	getTopicHashes() map[string][]byte       // PubSubChk - Get the topic hashes for the client (used for membership checks)
+	getPubKey() *PublicKey                   // PubSubChk - Get the public key for the client (used for membership checks)
 }
 
 // startComms initiates goroutines that handles communications over the network connection
@@ -458,7 +476,8 @@ func startComms(conn net.Conn, // Network connection (must be active)
 // WARNING the function returned must not be called if the comms routine is shutting down or not running
 // (it needs outgoing comms in order to send the acknowledgement). Currently this is only called from
 // matchAndDispatch which will be shutdown before the comms are
-func ackFunc(client *client, oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket) func() {
+// func ackFunc(client *client, oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket) func() {
+func ackFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket) func() {
 	return func() {
 		switch packet.Qos {
 		case 2:
@@ -476,6 +495,31 @@ func ackFunc(client *client, oboundP chan *PacketAndToken, persist Store, packet
 			DEBUG.Println(NET, "done putting puback msg on obound")
 		case 0:
 			// do nothing, since there is no need to send an ack packet back
+		}
+	}
+}
+func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket, sig []byte) func() {
+	return func() {
+		switch packet.Qos {
+		case 1:
+			if packet.Signature == nil {
+				log.Println("AckChkFunc: packet signature is nil, not sending ack")
+				return
+			}
+			pa := packets.NewControlPacket(packets.Puback).(*packets.PubackPacket)
+			pa.MessageID = packet.MessageID
+			pa.Signature = sig
+			log.Println("Chk Publish, will do ack", pa)
+			//PubSubChk TODO implement signature on PubAck
+			DEBUG.Println(NET, "putting puback msg on obound")
+			persistOutbound(persist, pa)
+			oboundP <- &PacketAndToken{p: pa, t: nil}
+			DEBUG.Println(NET, "done putting puback msg on obound")
+		default:
+			//no ack if not qos 1
+			log.Println("Wrong QoS")
+
+			DEBUG.Println(NET, "qos not 1 - error", packet.Qos)
 		}
 	}
 }

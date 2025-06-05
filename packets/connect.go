@@ -34,7 +34,7 @@ type ConnectPacket struct {
 	WillRetain      bool
 	UsernameFlag    bool
 	PasswordFlag    bool
-	ChkFlag         bool
+	ChkFlag         bool //PubSubChk
 	ReservedBit     byte
 	Keepalive       uint16
 
@@ -43,9 +43,9 @@ type ConnectPacket struct {
 	WillMessage      []byte
 	Username         string
 	Password         []byte
-	ChkScheme        string
-	PublicKey        []byte
-	Signature        []byte
+	ChkScheme        string //PubSubChk
+	PublicKey        []byte //PubSubChk
+	Signature        []byte //PubSubChk
 }
 
 func (c *ConnectPacket) String() string {
@@ -53,6 +53,7 @@ func (c *ConnectPacket) String() string {
 	if len(c.Password) > 0 {
 		password = "<redacted>"
 	}
+	//PubSubChk
 	return fmt.Sprintf("%s protocolversion: %d protocolname: %s cleansession: %t willflag: %t WillQos: %d WillRetain: %t Usernameflag: %t Passwordflag: %t ChfFlag: %t keepalive: %d clientId: %s willtopic: %s willmessage: %s Username: %s Password: %s ChkScheme: %s PublicKey: %s Signature: %s", c.FixedHeader, c.ProtocolVersion, c.ProtocolName, c.CleanSession, c.WillFlag, c.WillQos, c.WillRetain, c.UsernameFlag, c.PasswordFlag, c.ChkFlag, c.Keepalive, c.ClientIdentifier, c.WillTopic, c.WillMessage, c.Username, password, c.ChkScheme, c.PublicKey, c.Signature)
 }
 
@@ -62,6 +63,7 @@ func (c *ConnectPacket) Write(w io.Writer) error {
 
 	body.Write(encodeString(c.ProtocolName))
 	body.WriteByte(c.ProtocolVersion)
+	//PubSubChk
 	body.WriteByte(boolToByte(c.CleanSession)<<1 | boolToByte(c.WillFlag)<<2 | c.WillQos<<3 | boolToByte(c.WillRetain)<<5 | boolToByte(c.PasswordFlag)<<6 | boolToByte(c.UsernameFlag)<<7 | boolToByte(c.ChkFlag))
 	body.Write(encodeUint16(c.Keepalive))
 	body.Write(encodeString(c.ClientIdentifier))
@@ -75,6 +77,7 @@ func (c *ConnectPacket) Write(w io.Writer) error {
 	if c.PasswordFlag {
 		body.Write(encodeBytes(c.Password))
 	}
+	//PubSubChk
 	if c.ChkFlag {
 		body.Write(encodeString(c.ChkScheme))
 		body.Write(encodeBytes(c.PublicKey))
@@ -88,6 +91,7 @@ func (c *ConnectPacket) Write(w io.Writer) error {
 	return err
 }
 
+// TODO: Parse PubSubChk fields (is it necessary in the client?)
 // Unpack decodes the details of a ControlPacket after the fixed
 // header has been read
 func (c *ConnectPacket) Unpack(b io.Reader) error {
@@ -152,7 +156,7 @@ func (c *ConnectPacket) Validate() byte {
 	}
 	if c.ReservedBit != 0 {
 		// Bad reserved bit
-		return ErrProtocolViolation
+		// return ErrProtocolViolation //PubSubChk needs the reserved bit!
 	}
 	if (c.ProtocolName == "MQIsdp" && c.ProtocolVersion != 3) || (c.ProtocolName == "MQTT" && c.ProtocolVersion != 4) {
 		// Mismatched or unsupported protocol version

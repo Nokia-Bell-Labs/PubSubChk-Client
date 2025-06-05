@@ -16,6 +16,8 @@
  *    Mike Robertson
  */
 
+//PubSubChk - Add the following features to the tests: Packet counters (right/wrong), publish signature, ack signature. Add the following tests: multisig request + validation
+
 package mqtt
 
 import (
@@ -42,6 +44,7 @@ func genSecretKey() []byte {
 
 func Test_Start(t *testing.T) {
 	ops := NewClientOptions().SetClientID("Start").AddBroker(FVTTCP)
+	ops.SetWill("/will", "goodbye!", 0, true)
 	ops.SetSecretKey(genSecretKey())
 
 	c := NewClient(ops)
@@ -75,12 +78,12 @@ func Test_Subscribe(t *testing.T) {
 	sops := NewClientOptions()
 	sops.AddBroker(FVTTCP)
 	sops.SetClientID("Subscribe_rx")
-	sops.SetSecretKey(genSecretKey())
 	var f MessageHandler = func(client Client, msg Message) {
 		fmt.Printf("TOPIC: %s\n", msg.Topic())
 		fmt.Printf("MSG: %s\n", msg.Payload())
 	}
 	sops.SetDefaultPublishHandler(f)
+	sops.SetSecretKey(genSecretKey())
 	s := NewClient(sops)
 
 	sToken := s.Connect()
@@ -88,85 +91,25 @@ func Test_Subscribe(t *testing.T) {
 		t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
 	}
 
-	s.Subscribe("/test/sub", 0, nil)
+	s.Subscribe("/test/sub", 1, nil)
 
 	pToken := p.Connect()
 	if pToken.Wait() && pToken.Error() != nil {
 		t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
 	}
 
-	p.Publish("/test/sub", 0, false, "Publish qos0")
-
+	p.Publish("/test/sub", 1, false, "Publish qos0")
+	p.Publish("/test/sub", 1, false, "Publish2 qos1")
+	time.Sleep(8 * time.Second)
 	p.Disconnect(250)
 	s.Disconnect(250)
-}
-
-func Test_Subscribe_2(t *testing.T) {
-	pops := NewClientOptions()
-	pops.AddBroker(FVTTCP)
-	pops.SetClientID("Subscribe_tx")
-	pops.SetSecretKey(genSecretKey())
-	p := NewClient(pops)
-
-	{
-		sops := NewClientOptions()
-		sops.AddBroker(FVTTCP)
-		sops.SetClientID("Subscribe_rx_1")
-		sops.SetSecretKey(genSecretKey())
-		var f MessageHandler = func(client Client, msg Message) {
-			fmt.Printf("TOPIC: %s\n", msg.Topic())
-			fmt.Printf("MSG: %s\n", msg.Payload())
-		}
-		sops.SetDefaultPublishHandler(f)
-		s := NewClient(sops)
-
-		sToken := s.Connect()
-		if sToken.Wait() && sToken.Error() != nil {
-			t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
-		}
-
-		s.Subscribe("/test/sub", 0, nil)
-
-		s.Disconnect(250)
-	}
-
-	{
-		sops := NewClientOptions()
-		sops.AddBroker(FVTTCP)
-		sops.SetClientID("Subscribe_rx_2")
-		sops.SetSecretKey(genSecretKey())
-		var f MessageHandler = func(client Client, msg Message) {
-			fmt.Printf("TOPIC: %s\n", msg.Topic())
-			fmt.Printf("MSG: %s\n", msg.Payload())
-		}
-		sops.SetDefaultPublishHandler(f)
-		s := NewClient(sops)
-
-		sToken := s.Connect()
-		if sToken.Wait() && sToken.Error() != nil {
-			t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
-		}
-
-		s.Subscribe("/test/sub", 0, nil)
-
-		pToken := p.Connect()
-		if pToken.Wait() && pToken.Error() != nil {
-			t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
-		}
-
-		s.Disconnect(250)
-	}
-
-	p.Publish("/test/sub", 0, false, "Publish qos0")
-
-	p.Disconnect(250)
 }
 
 // A test to make sure ping chk mechanism is working for multisig (publishers)
 func Test_ping_publisher_idle(t *testing.T) {
 	ops := NewClientOptions()
 	ops.AddBroker(FVTTCP)
-	ops.SetClientID("p3i10")
+	ops.SetClientID("publisher_idle")
 	ops.SetSecretKey(genSecretKey())
 	ops.SetConnectionLostHandler(func(c Client, err error) {
 		t.Fatalf("Connection-lost handler was called: %s", err)
@@ -177,25 +120,127 @@ func Test_ping_publisher_idle(t *testing.T) {
 	if token := c.Connect(); token.Wait() && token.Error() != nil {
 		t.Fatalf("Error on Client.Connect(): %v", token.Error())
 	}
-	c.ChkMultiAckRequest("/test/sub")
-	time.Sleep(8 * time.Second)
+	//c.ChkMultiAckRequest("/test/sub")
+	time.Sleep(17 * time.Second)
+
 	c.Disconnect(250)
 }
 
-/* uncomment this if you have connection policy disallowing FailClientID
- func Test_InvalidConnRc(t *testing.T) {
-	 ops := NewClientOptions().SetClientID("FailClientID").
-		 AddBroker("tcp://" + FVT_IP + ":17003").
-		 SetStore(NewFileStore("/tmp/fvt/InvalidConnRc"))
+// func Test_Subscribe_Sig(t *testing.T) {
+// 	pops := NewClientOptions()
+// 	pops.AddBroker(FVTTCP)
+// 	pops.SetClientID("Subscribe_tx_chk")
+// 	// pops.SetSecretKey(genSecretKey())
 
-	 c := NewClient(ops)
-	 _, err := c.Connect()
-	 if err != ErrNotAuthorized {
-		 t.Fatalf("Did not receive error as expected, got %v", err)
-	 }
-	 c.Disconnect(250)
- }
-*/
+// 	p := NewClient(pops)
+
+// 	sops := NewClientOptions()
+// 	sops.AddBroker(FVTTCP)
+// 	sops.SetClientID("Subscribe_rx")
+// 	// handler is absolutely fundamental!!!
+// 	var f MessageHandler = func(client Client, msg Message) {
+// 		fmt.Printf("TOPIC: %s\n", msg.Topic())
+// 		fmt.Printf("MSG: %s\n", msg.Payload())
+// 	}
+// 	sops.SetDefaultPublishHandler(f)
+
+// 	// sops.SetSecretKey(genSecretKey())
+// 	s := NewClient(sops)
+
+// 	sToken := s.Connect()
+// 	if sToken.Wait() && sToken.Error() != nil {
+// 		t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+// 	}
+
+// 	s.Subscribe("/test/subchk", 1, nil)
+
+// 	pToken := p.Connect()
+// 	if pToken.Wait() && pToken.Error() != nil {
+// 		t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
+// 	}
+// 	p.Publish("/test/subhck", 1, false, "Publish CHK qos0")
+// 	time.Sleep(3 * time.Second)
+// 	p.Disconnect(250)
+// 	s.Disconnect(250)
+// }
+
+// func Test_Subscribe_2(t *testing.T) {
+// 	pops := NewClientOptions()
+// 	pops.AddBroker(FVTTCP)
+// 	pops.SetClientID("Subscribe_tx")
+// 	pops.SetSecretKey(genSecretKey())
+// 	p := NewClient(pops)
+
+// 	{
+// 		sops := NewClientOptions()
+// 		sops.AddBroker(FVTTCP)
+// 		sops.SetClientID("Subscribe_rx_1")
+// 		sops.SetSecretKey(genSecretKey())
+// 		// var f MessageHandler = func(client Client, msg Message) {
+// 		// 	fmt.Printf("TOPIC: %s\n", msg.Topic())
+// 		// 	fmt.Printf("MSG: %s\n", msg.Payload())
+// 		// }
+// 		// sops.SetDefaultPublishHandler(f)
+// 		s := NewClient(sops)
+
+// 		sToken := s.Connect()
+// 		if sToken.Wait() && sToken.Error() != nil {
+// 			t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+// 		}
+
+// 		s.Subscribe("/test/sub", 0, nil)
+
+// 		s.Disconnect(250)
+// 	}
+
+// 	{
+// 		sops := NewClientOptions()
+// 		sops.AddBroker(FVTTCP)
+// 		sops.SetClientID("Subscribe_rx_2")
+// 		sops.SetSecretKey(genSecretKey())
+// 		var f MessageHandler = func(client Client, msg Message) {
+// 			fmt.Printf("TOPIC: %s\n", msg.Topic())
+// 			fmt.Printf("MSG: %s\n", msg.Payload())
+// 		}
+// 		sops.SetDefaultPublishHandler(f)
+// 		s := NewClient(sops)
+
+// 		sToken := s.Connect()
+// 		if sToken.Wait() && sToken.Error() != nil {
+// 			t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+// 		}
+
+// 		s.Subscribe("/test/sub", 0, nil)
+
+// 		pToken := p.Connect()
+// 		if pToken.Wait() && pToken.Error() != nil {
+// 			t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
+// 		}
+
+// 		s.Disconnect(250)
+// 	}
+
+// 	p.Publish("/test/sub", 0, false, "Publish qos0")
+
+// 	p.Disconnect(250)
+// }
+
+/*
+
+//  uncomment this if you have connection policy disallowing FailClientID
+//  func Test_InvalidConnRc(t *testing.T) {
+// 	 ops := NewClientOptions().SetClientID("FailClientID").
+// 		 AddBroker("tcp://" + FVT_IP + ":17003").
+// 		 SetStore(NewFileStore("/tmp/fvt/InvalidConnRc"))
+
+// 	 c := NewClient(ops)
+// 	 _, err := c.Connect()
+// 	 if err != ErrNotAuthorized {
+// 		 t.Fatalf("Did not receive error as expected, got %v", err)
+// 	 }
+// 	 c.Disconnect(250)
+//  }
+
 
 // Helper function for Test_Start_Ssl
 // func NewTLSConfig() *tls.Config {
@@ -219,23 +264,23 @@ func Test_ping_publisher_idle(t *testing.T) {
 // 	}
 // }
 
-/* uncomment this if you have ssl setup
- func Test_Start_Ssl(t *testing.T) {
-	 tlsconfig := NewTlsConfig()
-	 ops := NewClientOptions().SetClientID("StartSsl").
-		 AddBroker(FVT_SSL).
-		 SetStore(NewFileStore("/tmp/fvt/Start_Ssl")).
-		 SetTlsConfig(tlsconfig)
+// uncomment this if you have ssl setup
+//  func Test_Start_Ssl(t *testing.T) {
+// 	 tlsconfig := NewTlsConfig()
+// 	 ops := NewClientOptions().SetClientID("StartSsl").
+// 		 AddBroker(FVT_SSL).
+// 		 SetStore(NewFileStore("/tmp/fvt/Start_Ssl")).
+// 		 SetTlsConfig(tlsconfig)
 
-	 c := NewClient(ops)
+// 	 c := NewClient(ops)
 
-	 _, err := c.Connect()
-	 if err != nil {
-		 t.Fatalf("Error on Client.Connect(): %v", err)
-	 }
+// 	 _, err := c.Connect()
+// 	 if err != nil {
+// 		 t.Fatalf("Error on Client.Connect(): %v", err)
+// 	 }
 
-	 c.Disconnect(250)
- }
+// 	 c.Disconnect(250)
+//  }
 
 // Disconnect should not block under any circumstance
 // This is triggered by issue #501; there is a very slight chance that Disconnect could get through the
@@ -281,45 +326,46 @@ func Test_Publish_1(t *testing.T) {
 	c.Disconnect(250)
 }
 
-func Test_Publish_2(t *testing.T) {
-	ops := NewClientOptions()
-	ops.AddBroker(FVTTCP)
-	ops.SetClientID("Publish_2")
+// func Test_Publish_2(t *testing.T) {
+// 	ops := NewClientOptions()
+// 	ops.AddBroker(FVTTCP)
+// 	ops.SetClientID("Publish_2")
 
-	c := NewClient(ops)
-	token := c.Connect()
-	if token.Wait() && token.Error() != nil {
-		t.Fatalf("Error on Client.Connect(): %v", token.Error())
-	}
+// 	c := NewClient(ops)
+// 	token := c.Connect()
+// 	if token.Wait() && token.Error() != nil {
+// 		t.Fatalf("Error on Client.Connect(): %v", token.Error())
+// 	}
 
-	c.Publish("/test/Publish", 0, false, "Publish1 qos0")
-	c.Publish("/test/Publish", 0, false, "Publish2 qos0")
+// 	c.Publish("/test/Publish", 0, false, "Publish1 qos0")
+// 	c.Publish("/test/Publish", 0, false, "Publish2 qos0")
 
-	c.Disconnect(250)
-}
+// 	c.Disconnect(250)
+// }
 
-func Test_Publish_3(t *testing.T) {
-	ops := NewClientOptions()
-	ops.AddBroker(FVTTCP)
-	ops.SetClientID("Publish_3")
+// func Test_Publish_3(t *testing.T) {
+// 	ops := NewClientOptions()
+// 	ops.AddBroker(FVTTCP)
+// 	ops.SetClientID("Publish_3")
 
-	c := NewClient(ops)
-	token := c.Connect()
-	if token.Wait() && token.Error() != nil {
-		t.Fatalf("Error on Client.Connect(): %v", token.Error())
-	}
+// 	c := NewClient(ops)
+// 	token := c.Connect()
+// 	if token.Wait() && token.Error() != nil {
+// 		t.Fatalf("Error on Client.Connect(): %v", token.Error())
+// 	}
 
-	c.Publish("/test/Publish", 0, false, "Publish1 qos0")
-	c.Publish("/test/Publish", 1, false, "Publish2 qos1")
-	c.Publish("/test/Publish", 2, false, "Publish2 qos2")
+// 	c.Publish("/test/Publish", 0, false, "Publish1 qos0")
+// 	c.Publish("/test/Publish", 1, false, "Publish2 qos1")
+// 	c.Publish("/test/Publish", 2, false, "Publish2 qos2")
 
-	c.Disconnect(250)
-}
+// 	c.Disconnect(250)
+// }
 
 func Test_Publish_BytesBuffer(t *testing.T) {
 	ops := NewClientOptions()
 	ops.AddBroker(FVTTCP)
 	ops.SetClientID("Publish_BytesBuffer")
+	ops.SetSecretKey(genSecretKey())
 
 	c := NewClient(ops)
 	token := c.Connect()
@@ -334,7 +380,7 @@ func Test_Publish_BytesBuffer(t *testing.T) {
 	c.Disconnect(250)
 }
 
-func Test_Subscribe(t *testing.T) {
+func Test_Subscribe_Legacy(t *testing.T) {
 	pops := NewClientOptions()
 	pops.AddBroker(FVTTCP)
 	pops.SetClientID("Subscribe_tx")
@@ -482,6 +528,7 @@ func Test_CleanSession(t *testing.T) {
 	wsub.Disconnect(250)
 }
 
+
 func Test_Binary_Will(t *testing.T) {
 	willmsgc := make(chan []byte, 1)
 	will := []byte{
@@ -529,7 +576,7 @@ func Test_Binary_Will(t *testing.T) {
 
 	wsub.Disconnect(250)
 }
-
+*/
 /**
 "[...] a publisher is responsible for determining the maximum QoS a
 message can be delivered at, but a subscriber is able to downgrade

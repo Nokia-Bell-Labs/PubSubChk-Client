@@ -34,3 +34,11 @@ samples/simple
 samples/stdinpub
 samples/stdoutsub
 samples/routing
+cmd/custom_store/custom_store
+cmd/httpproxy/httpproxy
+cmd/routing/routing
+cmd/sample/sample
+cmd/simple/simple
+cmd/ssl/ssl
+cmd/stdinpub/stdinpub
+cmd/stdoutsub/stdoutsub

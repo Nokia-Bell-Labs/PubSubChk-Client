@@ -19,6 +19,7 @@ package packets
 import (
 	"fmt"
 	"io"
+	"log"
 )
 
 // PubackPacket is an internal representation of the fields of the
@@ -26,17 +27,26 @@ import (
 type PubackPacket struct {
 	FixedHeader
 	MessageID uint16
+	Signature []byte //PubSubChk
 }
 
 func (pa *PubackPacket) String() string {
 	return fmt.Sprintf("%s MessageID: %d", pa.FixedHeader, pa.MessageID)
 }
 
+// TODO PubSubChk - PubAcks to broker must include signature
 func (pa *PubackPacket) Write(w io.Writer) error {
 	var err error
 	pa.FixedHeader.RemainingLength = 2
+	if pa.Signature != nil {
+		pa.FixedHeader.RemainingLength += len(pa.Signature) //PubSubChk
+	}
 	packet := pa.FixedHeader.pack()
 	packet.Write(encodeUint16(pa.MessageID))
+	if pa.Signature != nil {
+		log.Println("Puback signature length", len(pa.Signature))
+		packet.Write(encodeBytes(pa.Signature)) //PubSubChk
+	}
 	_, err = packet.WriteTo(w)
 
 	return err
@@ -44,6 +54,7 @@ func (pa *PubackPacket) Write(w io.Writer) error {
 
 // Unpack decodes the details of a ControlPacket after the fixed
 // header has been read
+// PubSubChk - PubAcks from broker have no changes
 func (pa *PubackPacket) Unpack(b io.Reader) error {
 	var err error
 	pa.MessageID, err = decodeUint16(b)

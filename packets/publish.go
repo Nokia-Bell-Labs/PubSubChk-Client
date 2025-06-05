@@ -29,14 +29,15 @@ type PublishPacket struct {
 	TopicName string
 	MessageID uint16
 
-	Clock     uint64
-	PublicKey []byte
-	Signature []byte
-	Payload   []byte
+	Clock     uint16 //PubSubChk
+	PublicKey []byte //PubSubChk
+	Signature []byte //PubSubChk
+	//ChkFlag   bool   //PubSubChk?
+	Payload []byte
 }
 
 func (p *PublishPacket) String() string {
-	return fmt.Sprintf("%s topicName: %s MessageID: %d payload: %s", p.FixedHeader, p.TopicName, p.MessageID, string(p.Payload))
+	return fmt.Sprintf("%s topicName: %s MessageID: %d payload: %s Clock: %d PubKey: %x Signature: %x", p.FixedHeader, p.TopicName, p.MessageID, string(p.Payload), p.Clock, p.PublicKey, p.Signature)
 }
 
 func (p *PublishPacket) Write(w io.Writer) error {
@@ -47,15 +48,23 @@ func (p *PublishPacket) Write(w io.Writer) error {
 	if p.Qos > 0 {
 		body.Write(encodeUint16(p.MessageID))
 	}
+	//PubSubChk (data goes at the beginning of the packet)
+	if p.Signature != nil {
+		body.Write(encodeUint16(p.Clock))    //clock is encoded as integer, without length prefix
+		body.Write(encodeBytes(p.PublicKey)) //pk is encoded as length-prefixed byte array
+		body.Write(encodeBytes(p.Signature)) //if PubSubChk enabled, the trailing 48 bytes are the signature. No need to specify the length
+	}
 	p.FixedHeader.RemainingLength = body.Len() + len(p.Payload)
 	packet := p.FixedHeader.pack()
 	packet.Write(body.Bytes())
 	packet.Write(p.Payload)
+
 	_, err = w.Write(packet.Bytes())
 
 	return err
 }
 
+// TODO: PubSubChk how to retrieve ChkFlag from the client state?
 // Unpack decodes the details of a ControlPacket after the fixed
 // header has been read
 func (p *PublishPacket) Unpack(b io.Reader) error {
@@ -92,6 +101,11 @@ func (p *PublishPacket) Copy() *PublishPacket {
 	newP := NewControlPacket(Publish).(*PublishPacket)
 	newP.TopicName = p.TopicName
 	newP.Payload = p.Payload
+	if p.Signature != nil {
+		newP.PublicKey = p.PublicKey
+		newP.Clock = p.Clock
+		newP.Signature = p.Signature
+	}
 
 	return newP
 }

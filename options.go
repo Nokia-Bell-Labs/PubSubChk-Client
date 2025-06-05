@@ -83,6 +83,8 @@ type ClientOptions struct {
 	SecretKey               *blst.Scalar // PubSubChk
 	PublicKey               []byte       // PubSubChk
 	AllowedPublishersKeys   []string     // PubSubChk
+	PoP                     []byte       // PubSubChk
+	ChkSeparator            string       // PubSubChk
 	CredentialsProvider     CredentialsProvider
 	CleanSession            bool
 	Order                   bool
@@ -94,7 +96,9 @@ type ClientOptions struct {
 	ProtocolVersion         uint
 	protocolVersionExplicit bool
 	TLSConfig               *tls.Config
-	KeepAlive               int64 // Warning: Some brokers may reject connections with Keepalive = 0.
+	KeepAlive               int64         // Warning: Some brokers may reject connections with Keepalive = 0.
+	MembershipChkInterval   time.Duration // PubSubChk
+	MultiAckInterval        time.Duration // PubSubChk
 	PingTimeout             time.Duration
 	ConnectTimeout          time.Duration
 	MaxReconnectInterval    time.Duration
@@ -134,7 +138,7 @@ func NewClientOptions() *ClientOptions {
 		ClientID:                "",
 		Username:                "",
 		Password:                "",
-		ChkScheme:               "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_",
+		ChkScheme:               "",
 		SecretKey:               nil,
 		CleanSession:            true,
 		Order:                   true,
@@ -146,6 +150,7 @@ func NewClientOptions() *ClientOptions {
 		ProtocolVersion:         0,
 		protocolVersionExplicit: false,
 		KeepAlive:               30,
+		MembershipChkInterval:   20 * time.Second, // PubSubChk
 		PingTimeout:             10 * time.Second,
 		ConnectTimeout:          30 * time.Second,
 		MaxReconnectInterval:    10 * time.Minute,
@@ -229,6 +234,14 @@ func (o *ClientOptions) SetSecretKey(secretKey []byte) *ClientOptions {
 	o.SecretKey = new(blst.SecretKey).Deserialize(secretKey)
 	publicKey := new(PublicKeyMinSig).From(o.SecretKey)
 	o.PublicKey = publicKey.Compress()
+	o.ChkSeparator = "proofproof"
+	o.ChkScheme = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_"
+	o.PoP = new(SignatureMinSig).Sign(o.SecretKey, o.PublicKey, []byte(DST)).Compress()
+	if !new(SignatureMinSig).VerifyCompressed(o.PoP, true, o.PublicKey, true, nil, nil) {
+		ERROR.Println("Failed to verify PoP signature")
+	}
+	//PubSubChk TODO: Handler here?
+
 	return o
 }
 

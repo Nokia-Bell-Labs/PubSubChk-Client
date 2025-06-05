@@ -107,6 +107,7 @@ type Client interface {
 	// ChkLookupRequest starts a new request for a membership lookup. Provide a MessageHandler to be
 	// be executed when a lookup is wanted.
 	// ChkLookupRequest(topics ...string) Token // TODO
+
 	// AddRoute allows you to add a handler for messages on a specific topic
 	// without making a subscription. For example having a different handler
 	// for parts of a wildcard subscription or for receiving retained messages
@@ -130,9 +131,16 @@ type client struct {
 	lastReceived    atomic.Value // time.Time - the last time a packet was successfully received from network
 	pingOutstanding int32        // set to 1 if a ping has been sent but response not ret received
 
-	status connectionStatus // see constants in status.go for values
+	membershipcheckOutstanding int32 //PubSubChk - set to 1 if a membership check has been sent but response not received
 
-	messageIds // effectively a map from message id to token completor
+	lastClocks    map[string]uint16   //PubSubChk - FOR PUBLISHERS maps topics->lastClock
+	unackedClocks map[string][]uint16 //PubSubChk - FOR PUBLISHERS for each topic, a list of message clocks sent out but whose subscribers'signature has not been verified yet
+
+	publishersMap map[PublicKey]clocksVector //PubSubChk - map of publishers' public keys to their clocks vectors
+	topicHashes   map[string][]byte          //PubSubChk - map of the latest tree hashes for each topic (CONSIDER DEPRECATING)
+
+	status     connectionStatus // see constants in status.go for values
+	messageIds                  // effectively a map from message id to token completor
 
 	obound    chan *PacketAndToken // outgoing publish packet
 	oboundP   chan *PacketAndToken // outgoing 'priority' packet (anything other than publish)
@@ -178,6 +186,10 @@ func NewClient(o *ClientOptions) Client {
 	c.obound = make(chan *PacketAndToken)
 	c.oboundP = make(chan *PacketAndToken)
 	c.backoff = newBackoffController()
+	c.lastClocks = make(map[string]uint16)
+	c.unackedClocks = make(map[string][]uint16)
+	c.publishersMap = make(map[PublicKey]clocksVector)
+	c.topicHashes = make(map[string][]byte)
 	return c
 }
 
@@ -600,6 +612,10 @@ func (c *client) startCommsWorkers(conn net.Conn, connectionUp connCompletedFn, 
 		c.workers.Add(1)
 		go keepalive(c, conn)
 	}
+	if c.options.SecretKey != nil {
+		c.workers.Add(1)
+		go membershipcheck(c, conn) // PubSubChk - start membership check routine
+	}
 
 	// matchAndDispatch will process messages received from the network. It may generate acknowledgements
 	// It will complete when incomingPubChan is closed and will close ackOut prior to exiting
@@ -812,6 +828,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 		token.flowComplete()
 		return token
 	}
+	//TODO PubSubChk: Set here the Chk options on the publish packet
 	pub := packets.NewControlPacket(packets.Publish).(*packets.PublishPacket)
 	pub.Qos = qos
 	pub.TopicName = topic
@@ -826,6 +843,14 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 	default:
 		token.setError(fmt.Errorf("unknown payload type"))
 		return token
+	}
+	if c.options.SecretKey != nil {
+		pub.PublicKey = c.options.PublicKey
+		c.lastClocks[topic] += 1
+		pub.Clock = c.lastClocks[topic]
+		data := append(append(pub.Payload, pub.PublicKey...), encodeUint16(pub.Clock)...)
+		pub.Signature = new(Signature).Sign(c.options.SecretKey, data, []byte(DST)).Compress()
+		//pub.Qos = 1
 	}
 
 	if pub.Qos != 0 && pub.MessageID == 0 {
@@ -872,6 +897,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 // a new go routine.
 // callback must be safe for concurrent use by multiple goroutines.
 func (c *client) Subscribe(topic string, qos byte, callback MessageHandler) Token {
+	//TODO PubSubChk: Force QoS to 1?
 	token := newToken(packets.Subscribe).(*SubscribeToken)
 	DEBUG.Println(CLI, "enter Subscribe")
 	if !c.IsConnected() {
@@ -1293,4 +1319,11 @@ func (c *client) persistInbound(m packets.ControlPacket) {
 // pingRespReceived will be called by the network routines when a ping response is received
 func (c *client) pingRespReceived() {
 	atomic.StoreInt32(&c.pingOutstanding, 0)
+}
+
+func (c *client) getTopicHashes() map[string][]byte {
+	return c.topicHashes
+}
+func (c *client) getPubKey() *PublicKey {
+	return new(PublicKey).Uncompress(c.options.PublicKey)
 }

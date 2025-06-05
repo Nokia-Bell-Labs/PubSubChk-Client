@@ -55,21 +55,25 @@ var PacketNames = map[uint8]string{
 
 // Below are the constants assigned to each of the MQTT packet types
 const (
-	Varbytes    = 0
-	Connect     = 1
-	Connack     = 2
-	Publish     = 3
-	Puback      = 4
-	Pubrec      = 5
-	Pubrel      = 6
-	Pubcomp     = 7
-	Subscribe   = 8
-	Suback      = 9
-	Unsubscribe = 10
-	Unsuback    = 11
-	Pingreq     = 12
-	Pingresp    = 13
-	Disconnect  = 14
+	Varbytes            = 0
+	Connect             = 1
+	Connack             = 2
+	Publish             = 3
+	Puback              = 4
+	Pubrec              = 5
+	Pubrel              = 6
+	Pubcomp             = 7
+	Subscribe           = 8
+	Suback              = 9
+	Unsubscribe         = 10
+	Unsuback            = 11
+	Pingreq             = 12
+	Pingresp            = 13
+	Disconnect          = 14
+	MembershipCheckreq  = 15 //PubSubChk
+	MembershipCheckresp = 16 //PubSubChk
+	MultiAckreq         = 17 //PubSubChk
+	MultiAckresp        = 18 //PubSubChk
 )
 
 // Below are the const definitions for error codes returned by
@@ -191,7 +195,16 @@ func NewControlPacket(packetType byte) ControlPacket {
 		return &PingreqPacket{FixedHeader: FixedHeader{MessageType: Pingreq}}
 	case Pingresp:
 		return &PingrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp}}
+	case MembershipCheckreq:
+		return &MembershipCheckreqPacket{FixedHeader: FixedHeader{MessageType: Pingreq, Qos: 1}}
+	case MembershipCheckresp:
+		return &MembershipCheckrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp, Qos: 1}}
+	case MultiAckreq:
+		return &MultiAckreqPacket{FixedHeader: FixedHeader{MessageType: Pingreq, Qos: 2}}
+	case MultiAckresp:
+		return &MultiAckrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp, Qos: 2}}
 	}
+
 	return nil
 }
 
@@ -225,9 +238,21 @@ func NewControlPacketWithHeader(fh FixedHeader) (ControlPacket, error) {
 	case Unsuback:
 		return &UnsubackPacket{FixedHeader: fh}, nil
 	case Pingreq:
-		return &PingreqPacket{FixedHeader: fh}, nil
+		if fh.Qos == 1 {
+			return &MembershipCheckreqPacket{FixedHeader: fh}, nil //PubSubChk
+		} else if fh.Qos == 2 {
+			return &MultiAckreqPacket{FixedHeader: fh}, nil //PubSubChk
+		} else {
+			return &PingreqPacket{FixedHeader: fh}, nil //regular case fallback
+		}
 	case Pingresp:
-		return &PingrespPacket{FixedHeader: fh}, nil
+		if fh.Qos == 1 {
+			return &MembershipCheckrespPacket{FixedHeader: fh}, nil //PubSubChk
+		} else if fh.Qos == 2 {
+			return &MultiAckrespPacket{FixedHeader: fh}, nil //PubSubChk
+		} else {
+			return &PingrespPacket{FixedHeader: fh}, nil //regular case fallback
+		}
 	}
 	return nil, fmt.Errorf("unsupported packet type 0x%x", fh.MessageType)
 }

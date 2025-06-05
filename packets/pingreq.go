@@ -27,15 +27,17 @@ import (
 type PingreqPacket struct {
 	FixedHeader
 
-	MessageID uint16
-	Topics    []string
+	MessageID uint16   //PubSubChk
+	Topics    []string //PubSubChk
 }
 
 func (pr *PingreqPacket) String() string {
-	return fmt.Sprintf("%s MessageID: %d", pr.FixedHeader, pr.MessageID)
+	//TODO: Include the message ID and the type of ping
+	return fmt.Sprintf("%s MessageID: %d", pr.FixedHeader, pr.MessageID) //PubSubChk
 }
 
 func (pr *PingreqPacket) Write(w io.Writer) error {
+	//PubSubChk - Body is new in PINGREQ
 	var body bytes.Buffer
 	var err error
 
@@ -47,12 +49,13 @@ func (pr *PingreqPacket) Write(w io.Writer) error {
 	}
 	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()
-	packet.Write(body.Bytes())
+	packet.Write(body.Bytes()) //PubSubChk: Writes the body (which was not there in the original protocol)
 	_, err = packet.WriteTo(w)
 
 	return err
 }
 
+// PubSubChk - Handling of PINGREQ supported
 // Unpack decodes the details of a ControlPacket after the fixed
 // header has been read
 func (pr *PingreqPacket) Unpack(b io.Reader) error {
@@ -60,6 +63,7 @@ func (pr *PingreqPacket) Unpack(b io.Reader) error {
 	if err != nil {
 		return nil
 	}
+	//PubSubChk check body only if FixedHeader has a given flag
 	if pr.Retain { // Use Retain field to store ChkFlag
 		pr.MessageID, err = decodeUint16(b)
 		for topic, err := decodeString(b); err == nil && topic != ""; topic, err = decodeString(b) {

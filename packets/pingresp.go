@@ -19,6 +19,7 @@ package packets
 import (
 	"bytes"
 	"io"
+	"log"
 )
 
 // PingrespPacket is an internal representation of the fields of the
@@ -26,9 +27,9 @@ import (
 type PingrespPacket struct {
 	FixedHeader
 
-	ChkFlag    bool
-	MessageID  uint16
-	Signatures [][]byte // List of aggregated signatures
+	ChkFlag    bool     //PubSubChk
+	MessageID  uint16   //PubSubChk
+	Signatures [][]byte // //PubSubChk - List of aggregated signatures
 }
 
 func (pr *PingrespPacket) String() string {
@@ -36,9 +37,10 @@ func (pr *PingrespPacket) String() string {
 }
 
 func (pr *PingrespPacket) Write(w io.Writer) error {
+	//PubSubChk
 	var body bytes.Buffer
 	var err error
-
+	//PubSubChk
 	if pr.ChkFlag {
 		body.WriteByte(boolToByte(pr.ChkFlag) << 1)
 		body.Write(encodeUint16(pr.MessageID))
@@ -48,6 +50,7 @@ func (pr *PingrespPacket) Write(w io.Writer) error {
 	}
 	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()
+	//PubSubChk - Writes the body (which was not there in the original protocol)
 	packet.Write(body.Bytes())
 	_, err = packet.WriteTo(w)
 
@@ -58,10 +61,12 @@ func (pr *PingrespPacket) Write(w io.Writer) error {
 // header has been read
 func (pr *PingrespPacket) Unpack(b io.Reader) error {
 	var err error
+	log.Println("Unpacking PingrespPacket")
 	options, err := decodeByte(b)
 	if err != nil {
 		return nil
 	}
+	//PubSubChk
 	pr.ChkFlag = 1&(options>>1) > 0
 	if pr.ChkFlag {
 		pr.MessageID, err = decodeUint16(b)

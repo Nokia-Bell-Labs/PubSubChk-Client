@@ -18,6 +18,10 @@
 
 package mqtt
 
+import (
+	"log"
+)
+
 type (
 	// Logger interface allows implementations to provide to this package any
 	// object that implements the methods defined in it.
@@ -34,11 +38,26 @@ type (
 func (NOOPLogger) Println(v ...interface{})               {}
 func (NOOPLogger) Printf(format string, v ...interface{}) {}
 
-// Internal levels of library output that are initialised to not print
-// anything but can be overridden by programmer
+// Internal levels of library output that are initialised to print to standard output.
+// You can override these to use your own logger if desired.
+
+// StdLogger implements Logger using the standard library's log package.
+type StdLogger struct {
+	prefix string
+	logger *log.Logger
+}
+
+func (l *StdLogger) Println(v ...interface{}) {
+	l.logger.Println(append([]interface{}{l.prefix}, v...)...)
+}
+
+func (l *StdLogger) Printf(format string, v ...interface{}) {
+	l.logger.Printf(l.prefix+" "+format, v...)
+}
+
 var (
-	ERROR    Logger = NOOPLogger{}
-	CRITICAL Logger = NOOPLogger{}
-	WARN     Logger = NOOPLogger{}
-	DEBUG    Logger = NOOPLogger{}
+	ERROR    Logger = NOOPLogger{} //&StdLogger{prefix: "[ERROR]", logger: log.New(os.Stdout, "", log.LstdFlags)}
+	CRITICAL Logger = NOOPLogger{} //&StdLogger{prefix: "[CRITICAL]", logger: log.New(os.Stdout, "", log.LstdFlags)}
+	WARN     Logger = NOOPLogger{} //&StdLogger{prefix: "[WARN]", logger: log.New(os.Stdout, "", log.LstdFlags)}
+	DEBUG    Logger = NOOPLogger{} //&StdLogger{prefix: "[DEBUG]", logger: log.New(os.Stdout, "", log.LstdFlags)}
 )

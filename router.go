@@ -20,6 +20,10 @@ package mqtt
 
 import (
 	"container/list"
+	"encoding/base64"
+	"encoding/json"
+	"log"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -175,7 +179,42 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 			// DEBUG.Println(ROU, "matchAndDispatch received message")
 			sent := false
 			r.RLock()
-			m := messageFromPublish(message, ackFunc(ackInChan, client.persist, message))
+			var m Message
+			if client.options.SecretKey != nil {
+				log.Println(len(message.Payload))
+				if len(message.Payload) > 100 {
+					message.Clock = uint16(message.Payload[0])<<8 | uint16(message.Payload[1])
+					ptr := 2
+					len := int(message.Payload[ptr])<<8 | int(message.Payload[ptr+1])
+					ptr += 2
+					message.PublicKey = message.Payload[ptr : ptr+len]
+					ptr += len
+					len = int(message.Payload[ptr])<<8 | int(message.Payload[ptr+1])
+					ptr += 2
+					message.Signature = message.Payload[ptr : ptr+len]
+					message.Payload = message.Payload[ptr+len:]
+
+					data := append(append(message.Payload, message.PublicKey...), encodeUint16(message.Clock)...)
+					if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, data, []byte(DST)) {
+						if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock) {
+							data := append(message.Payload, encodeUint16(message.Clock)...)
+							signature := new(Signature).Sign(client.options.SecretKey, data, []byte(DST)).Compress()
+							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
+						} else {
+							m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
+						}
+					} else {
+						m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
+						log.Println("Signature verification failed!")
+					}
+					//TODO add signature check
+					//TODO change into this https://pkg.go.dev/bytes#example-Buffer-Reader + put somewhere else
+				} else {
+					DEBUG.Println(ROU, "matchAndDispatch received CHK message with invalid payload")
+				}
+			} else {
+				m = messageFromPublish(message, ackFunc(ackInChan, client.persist, message))
+			}
 			var handlers []MessageHandler
 			for e := r.routes.Front(); e != nil; e = e.Next() {
 				if e.Value.(*route).match(message.TopicName) {
@@ -204,6 +243,7 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 						go func() {
 							r.defaultHandler(client, m)
 							if !client.options.AutoAckDisabled {
+								log.Println("ACK")
 								m.Ack()
 							}
 							wg.Done()
@@ -236,4 +276,57 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 		DEBUG.Println(ROU, "matchAndDispatch exiting")
 	}()
 	return ackOutChan
+}
+
+func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte, topic string, clock uint16) bool {
+	// log.Println(topic, clock, publishersMap)
+	pk := *new(PublicKey).Uncompress(compPublicKey) // uncompress public key
+	publisherClocks, ok := publishersMap[pk]        //get publsher map state
+	if !ok {                                        //new publisher -> pull all clocks
+		log.Println("No map")
+		//if async mode pull now all clocks
+		resp, err := http.Get("http://localhost:443/clocks?pubkey=" + base64.StdEncoding.EncodeToString(compPublicKey))
+		if err != nil {
+			log.Println("Failed to fetch clocks from localhost:", err)
+
+			publishersMap[pk] = make(clocksVector)
+			publishersMap[pk][topic] = clock // initialize with the current clock
+			return true                      // fallback: treat as new publisher
+		}
+		defer resp.Body.Close()
+
+		pulledClocks := make(clocksVector)
+		if err := json.NewDecoder(resp.Body).Decode(&pulledClocks); err != nil {
+			log.Println("Failed to decode clocks response:", err)
+			pulledClocks = make(clocksVector)
+		}
+		publisherClocks = pulledClocks
+		publishersMap[pk] = publisherClocks
+
+		// update clock for this topic
+		if publisherClocks[topic] <= clock {
+			publisherClocks[topic] = clock
+			//TODO: maybe keep a flag if misaligned at the beginning?
+			return true
+		} else {
+			log.Println("Clock from new packet is inconsistent with database")
+			return false
+		}
+	} else {
+		clockInDB, ok := publisherClocks[topic]
+		if !ok && clock != 1 { //old publisher, new topic but clock NOT 1 (unexpected)
+			//TODO: handle this case
+			return false
+		} else if clock == 1 { //old publisher, new topic clock 1 (correct)
+			publisherClocks[topic] = clock
+			return true
+		} else if clockInDB == clock-1 { //old publisher, old topic, clock is correct
+			log.Println("clock is fine")
+			publisherClocks[topic] = clock //update clock for this topic
+			return true
+		} else {
+			log.Println("Clock from old packet is inconsistent with database")
+			return false //old publisher, old topic, clock is incorrect
+		}
+	}
 }

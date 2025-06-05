@@ -19,6 +19,7 @@
 package mqtt
 
 import (
+	"log"
 	"net/url"
 	"sync"
 
@@ -48,6 +49,7 @@ type message struct {
 	payload   []byte
 	once      sync.Once
 	ack       func()
+	chk       bool //PubSubChk
 }
 
 func (m *message) Duplicate() bool {
@@ -75,10 +77,12 @@ func (m *message) Payload() []byte {
 }
 
 func (m *message) Ack() {
+	log.Println("Ack", m)
 	m.once.Do(m.ack)
 }
 
 func messageFromPublish(p *packets.PublishPacket, ack func()) Message {
+	log.Println("messageFromPublish", p)
 	return &message{
 		duplicate: p.Dup,
 		qos:       p.Qos,
@@ -87,6 +91,7 @@ func messageFromPublish(p *packets.PublishPacket, ack func()) Message {
 		messageID: p.MessageID,
 		payload:   p.Payload,
 		ack:       ack,
+		chk:       p.Signature != nil, //PubSubChk
 	}
 }
 
@@ -131,12 +136,13 @@ func newConnectMsgFromOptions(options *ClientOptions, broker *url.URL) *packets.
 			m.Password = []byte(password)
 		}
 	}
-
+	//PubSubChk - If the secret key is generated, all the chk parameters are set.
 	if options.SecretKey != nil {
 		m.ChkFlag = true
 		m.ChkScheme = options.ChkScheme
 		m.PublicKey = options.PublicKey
-		m.Signature = SignPayload(options.SecretKey, m.PublicKey)
+		m.Signature = options.PoP
+		//m.Signature = SignPayload(options.SecretKey, m.PublicKey)
 	}
 
 	m.Keepalive = uint16(options.KeepAlive)
