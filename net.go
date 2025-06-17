@@ -227,8 +227,10 @@ func startIncomingComms(conn io.Reader,
 				//parse the membership proofs - they are in the form topic_string_hash->proof in alphabetical order
 				//take each hash and check if the corresponding topic on the client is there, if not append a blank proof, else append topic string and proof to a map
 				//m.Unpack()
-				results := membershipCheck(c.getTopicHashes(), c.getPubKey(), m.Proofs)
-				log.Println(results)
+				go func() {
+					results := membershipCheck(c.getTopicHashes(), c.getPubKey(), m.Proofs)
+					log.Println(results)
+				}()
 
 			case *packets.SubackPacket:
 				DEBUG.Println(NET, "startIncomingComms: received suback, id:", m.MessageID)

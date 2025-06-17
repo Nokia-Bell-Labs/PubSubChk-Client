@@ -11,4 +11,4 @@ require (
 	golang.org/x/sync v0.7.0
 )
 
-require github.com/txaty/go-merkletree v0.2.2 // indirect
+require github.com/txaty/go-merkletree v0.2.2

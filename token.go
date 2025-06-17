@@ -132,7 +132,7 @@ func newToken(tType byte) tokenCompletor {
 		return &UnsubscribeToken{baseToken: baseToken{complete: make(chan struct{})}}
 	case packets.Disconnect:
 		return &DisconnectToken{baseToken: baseToken{complete: make(chan struct{})}}
-	case packets.Pingreq:
+	case packets.MultiAckreq:
 		return &ChkMultiAckToken{baseToken: baseToken{complete: make(chan struct{})}}
 	}
 	return nil
@@ -179,7 +179,7 @@ type ChkMultiAckToken struct {
 
 // ChkLookupRequest is an extension of Token containing the extra fields
 // required to provide information about calls to ChkLookupRequest()
-type ChkLookupToken struct {
+type ChkMembershipToken struct {
 	baseToken
 	messageID uint16
 	subs      []string

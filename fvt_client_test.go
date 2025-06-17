@@ -99,8 +99,10 @@ func Test_Subscribe(t *testing.T) {
 	}
 
 	p.Publish("/test/sub", 1, false, "Publish qos0")
-	p.Publish("/test/sub", 1, false, "Publish2 qos1")
-	time.Sleep(8 * time.Second)
+	time.Sleep(5 * time.Second)
+	p.Publish("/test/sub", 1, false, "Publish after ping")
+	p.MultiAckRequest([]string{"/test/sub"}, []uint16{1})
+	time.Sleep(2 * time.Second)
 	p.Disconnect(250)
 	s.Disconnect(250)
 }

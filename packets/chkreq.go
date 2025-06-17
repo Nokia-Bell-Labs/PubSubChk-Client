@@ -34,6 +34,7 @@ type MultiAckreqPacket struct {
 	FixedHeader
 	MessageID uint16   //PubSubChk
 	Topics    []string //PubSubChk
+	Clocks    []uint16 //PubSubChk
 }
 
 func (pr *MembershipCheckreqPacket) String() string {
@@ -97,11 +98,12 @@ func (pr *MultiAckreqPacket) Write(w io.Writer) error {
 	var body bytes.Buffer
 	var err error
 
-	if pr.Retain { // Use Retain field to store ChkFlag
-		body.Write(encodeUint16(pr.MessageID))
-		for _, topic := range pr.Topics {
-			body.Write(encodeString(topic))
-		}
+	body.Write(encodeUint16(pr.MessageID))
+	for _, topic := range pr.Topics {
+		body.Write(encodeString(topic))
+	}
+	for _, clock := range pr.Clocks {
+		body.Write(encodeUint16(clock))
 	}
 	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()

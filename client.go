@@ -27,6 +27,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"strings"
 	"sync"
@@ -103,7 +104,7 @@ type Client interface {
 	Unsubscribe(topics ...string) Token
 	// ChkMultiAckRequest starts a new request for an aggregate acknowledgement for a specific topic.
 	// Provide a MessageHandler to be executed when an acknowledgement is provided.
-	ChkMultiAckRequest(topics ...string) Token
+	MultiAckRequest(topics []string, clocks []uint16) Token
 	// ChkLookupRequest starts a new request for a membership lookup. Provide a MessageHandler to be
 	// be executed when a lookup is wanted.
 	// ChkLookupRequest(topics ...string) Token // TODO
@@ -766,18 +767,19 @@ func (c *client) stopCommsWorkers() chan struct{} {
 
 // ChkMultiAckRequest will publish a message with the specified topics.
 // Returns a token to track delivery of the message to the broker
-func (c *client) ChkMultiAckRequest(topics ...string) Token {
-	token := newToken(packets.Pingreq).(*ChkMultiAckToken)
+func (c *client) MultiAckRequest(topics []string, clocks []uint16) Token {
+	token := newToken(packets.MultiAckreq).(*ChkMultiAckToken)
 	DEBUG.Println(CLI, "enter ChkMultiAckRequest")
+	log.Println("MultiAckCheck")
 	if !c.IsConnected() {
 		token.setError(ErrNotConnected)
 		return token
 	}
-	req := packets.NewControlPacket(packets.Pingreq).(*packets.PingreqPacket)
-
-	req.Retain = true
-	req.Topics = make([]string, len(topics))
-	copy(req.Topics, topics)
+	req := packets.NewControlPacket(packets.MultiAckreq).(*packets.MultiAckreqPacket)
+	req.Topics = topics
+	req.Clocks = clocks
+	// req.Topics = make([]string, len(topics))
+	// copy(req.Topics, topics)
 
 	if req.MessageID == 0 {
 		mID := c.getID(token)

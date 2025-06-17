@@ -150,7 +150,7 @@ func NewClientOptions() *ClientOptions {
 		ProtocolVersion:         0,
 		protocolVersionExplicit: false,
 		KeepAlive:               30,
-		MembershipChkInterval:   20 * time.Second, // PubSubChk
+		MembershipChkInterval:   300 * time.Second, // PubSubChk
 		PingTimeout:             10 * time.Second,
 		ConnectTimeout:          30 * time.Second,
 		MaxReconnectInterval:    10 * time.Minute,
