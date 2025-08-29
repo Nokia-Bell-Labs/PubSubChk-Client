@@ -181,7 +181,6 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 			r.RLock()
 			var m Message
 			if client.options.SecretKey != nil {
-				log.Println(len(message.Payload))
 				if len(message.Payload) > 100 {
 					message.Clock = uint16(message.Payload[0])<<8 | uint16(message.Payload[1])
 					ptr := 2
@@ -196,16 +195,18 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 
 					data := append(append(message.Payload, message.PublicKey...), encodeUint16(message.Clock)...)
 					if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, data, []byte(DST)) {
-						if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock) {
-							data := append(message.Payload, encodeUint16(message.Clock)...)
-							signature := new(Signature).Sign(client.options.SecretKey, data, []byte(DST)).Compress()
+						if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock, client.options.AsyncClocks) {
+							log.Printf("[%s] %d: %s\n", message.TopicName, message.Clock, string(message.Payload))
+							pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
+							signature := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
 							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
 						} else {
+							log.Println("WARNING: Inconsistent clocks! ACK not sent")
 							m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
 						}
 					} else {
+						log.Println("WARNING: Signature verification failed! ACK not sent")
 						m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
-						log.Println("Signature verification failed!")
 					}
 					//TODO add signature check
 					//TODO change into this https://pkg.go.dev/bytes#example-Buffer-Reader + put somewhere else
@@ -278,55 +279,89 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 	return ackOutChan
 }
 
-func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte, topic string, clock uint16) bool {
-	// log.Println(topic, clock, publishersMap)
-	pk := *new(PublicKey).Uncompress(compPublicKey) // uncompress public key
-	publisherClocks, ok := publishersMap[pk]        //get publsher map state
-	if !ok {                                        //new publisher -> pull all clocks
-		log.Println("No map")
+func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte, topic string, clock uint16, asyncClocks bool) bool {
+	pk := *new(PublicKey).Uncompress(compPublicKey)
+	localClocks, ok := publishersMap[pk]
+	//new publisher: download their clocks from the key transparency server
+	if !ok {
+		log.Println("New Publisher")
+		//Initialize a new publisher
+		publishersMap[pk] = make(clocksVector)
+		localClocks := make(clocksVector)
+		//asyncClocks downloads clocks for a given publisher the first time it is seen by the client. Should reduce overhead and easily cleanup when a publisher is gone
 		//if async mode pull now all clocks
-		resp, err := http.Get("http://localhost:443/clocks?pubkey=" + base64.StdEncoding.EncodeToString(compPublicKey))
-		if err != nil {
-			log.Println("Failed to fetch clocks from localhost:", err)
+		if asyncClocks {
+			log.Println("Downloading clocks for new publisher")
+			resp, err := http.Get("http://localhost:443/clocks?pubkey=" + base64.StdEncoding.EncodeToString(compPublicKey))
+			if err != nil {
+				log.Println("Failed to fetch clocks from localhost:", err)
+				log.Println("INFO: server error is treated as new publisher") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found
+				publishersMap[pk][topic] = clock                              // initialize with the current clock
+				return true
+			}
+			defer resp.Body.Close()
+			serverClocks := make(clocksVector)
+			if err := json.NewDecoder(resp.Body).Decode(&serverClocks); err != nil {
+				log.Println("Failed to decode clocks response:", err)
+				return false
+			}
 
-			publishersMap[pk] = make(clocksVector)
-			publishersMap[pk][topic] = clock // initialize with the current clock
-			return true                      // fallback: treat as new publisher
-		}
-		defer resp.Body.Close()
+			localClocks = serverClocks
 
-		pulledClocks := make(clocksVector)
-		if err := json.NewDecoder(resp.Body).Decode(&pulledClocks); err != nil {
-			log.Println("Failed to decode clocks response:", err)
-			pulledClocks = make(clocksVector)
-		}
-		publisherClocks = pulledClocks
-		publishersMap[pk] = publisherClocks
-
-		// update clock for this topic
-		if publisherClocks[topic] <= clock {
-			publisherClocks[topic] = clock
-			//TODO: maybe keep a flag if misaligned at the beginning?
-			return true
+			if localClocks[topic] == clock-1 {
+				localClocks[topic] = clock
+				//return true
+			} else if localClocks[topic] < clock-1 {
+				log.Println("WARNING: Clock from server was behind the new packet. Updating")
+				localClocks[topic] = clock
+				//TODO: maybe keep a flag if misaligned at the beginning?
+				//return true
+			} else {
+				log.Println("ERROR: New packet is old (less than the latest from the server). Inconsistent")
+				return false
+			}
 		} else {
-			log.Println("Clock from new packet is inconsistent with database")
-			return false
+			log.Println("AsyncClocks disabled")
+			if clock != 1 {
+				log.Println("ERROR: Clock from new publisher is inconsistent (not 1)")
+				return false
+			}
+			//initialize with the current clock
+			localClocks[topic] = clock
+			log.Println("Clocks: ", localClocks)
+			//return true
 		}
+		publishersMap[pk] = localClocks
+		log.Println("Updating publisher map: ", publishersMap[pk])
+		return true
 	} else {
-		clockInDB, ok := publisherClocks[topic]
-		if !ok && clock != 1 { //old publisher, new topic but clock NOT 1 (unexpected)
-			//TODO: handle this case
-			return false
-		} else if clock == 1 { //old publisher, new topic clock 1 (correct)
-			publisherClocks[topic] = clock
-			return true
-		} else if clockInDB == clock-1 { //old publisher, old topic, clock is correct
-			log.Println("clock is fine")
-			publisherClocks[topic] = clock //update clock for this topic
-			return true
+		//publisher already known, check if topic is known
+		localTopicClock, ok := localClocks[topic]
+		if !ok {
+			//new topic for an old publisher
+			if clock != 1 {
+				//old publisher, new topic but clock NOT 1 (unexpected)
+				log.Println("ERROR: Clock from old publisher is inconsistent.")
+				return false
+			}
+			log.Println("Old publisher, new topic, clock 1")
+			localTopicClock = clock
+			//return true
 		} else {
-			log.Println("Clock from old packet is inconsistent with database")
-			return false //old publisher, old topic, clock is incorrect
+			if localTopicClock == clock-1 { //old publisher, old topic, clock is correct
+				log.Println("Old publisher, aligned clock is fine")
+				localTopicClock = clock //update clock for this topic
+				//return true
+			} else {
+				log.Println("Clock from old packet is inconsistent with database")
+				return false //old publisher, old topic, clock is incorrect
+			}
 		}
+		log.Println("Updating local clock for topic", topic, "to", localTopicClock)
+		localClocks[topic] = localTopicClock
 	}
+	log.Println("Updating local clocks to: ", localClocks)
+	publishersMap[pk] = localClocks
+	log.Println("Updating publisher map to: ", publishersMap[pk])
+	return true
 }

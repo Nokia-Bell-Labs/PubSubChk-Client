@@ -85,6 +85,7 @@ const (
 	ErrRefusedServerUnavailable     = 0x03
 	ErrRefusedBadUsernameOrPassword = 0x04
 	ErrRefusedNotAuthorised         = 0x05
+	ErrRefusedBadPoP                = 0x06 //PubSubChk
 	ErrNetworkError                 = 0xFE
 	ErrProtocolViolation            = 0xFF
 )
@@ -98,6 +99,7 @@ var ConnackReturnCodes = map[uint8]string{
 	3:   "Connection Refused: Server Unavailable",
 	4:   "Connection Refused: Username or Password in unknown format",
 	5:   "Connection Refused: Not Authorised",
+	6:   "Connection Refused: Bad Proof of Possession", //PubSubChk
 	254: "Connection Error",
 	255: "Connection Refused: Protocol Violation",
 }
@@ -110,6 +112,7 @@ var (
 	ErrorRefusedNotAuthorised         = errors.New("not Authorized")
 	ErrorNetworkError                 = errors.New("network Error")
 	ErrorProtocolViolation            = errors.New("protocol Violation")
+	ErrorRefusedBadPoP                = errors.New("bad Proof of Possession") //PubSubChk
 )
 
 // ConnErrors is a map of the errors codes constants for Connect()
@@ -123,6 +126,7 @@ var ConnErrors = map[byte]error{
 	ErrRefusedNotAuthorised:         ErrorRefusedNotAuthorised,
 	ErrNetworkError:                 ErrorNetworkError,
 	ErrProtocolViolation:            ErrorProtocolViolation,
+	ErrRefusedBadPoP:                ErrorRefusedBadPoP, //PubSubChk
 }
 
 // ReadPacket takes an instance of an io.Reader (such as net.Conn) and attempts
@@ -132,7 +136,6 @@ var ConnErrors = map[byte]error{
 func ReadPacket(r io.Reader) (ControlPacket, error) {
 	var fh FixedHeader
 	b := make([]byte, 1)
-
 	_, err := io.ReadFull(r, b)
 	if err != nil {
 		return nil, err
@@ -195,14 +198,14 @@ func NewControlPacket(packetType byte) ControlPacket {
 		return &PingreqPacket{FixedHeader: FixedHeader{MessageType: Pingreq}}
 	case Pingresp:
 		return &PingrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp}}
-	case MembershipCheckreq:
-		return &MembershipCheckreqPacket{FixedHeader: FixedHeader{MessageType: Pingreq, Qos: 1}}
-	case MembershipCheckresp:
-		return &MembershipCheckrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp, Qos: 1}}
+	// case MembershipCheckreq:
+	// 	return &MembershipCheckreqPacket{FixedHeader: FixedHeader{MessageType: Pingreq, Qos: 1}}
+	// case MembershipCheckresp:
+	// 	return &MembershipCheckrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp, Qos: 1}}
 	case MultiAckreq:
 		return &MultiAckreqPacket{FixedHeader: FixedHeader{MessageType: Pingreq, Qos: 2}}
-	case MultiAckresp:
-		return &MultiAckrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp, Qos: 2}}
+		// case MultiAckresp:
+		// 	return &MultiAckrespPacket{FixedHeader: FixedHeader{MessageType: Pingresp, Qos: 2}}
 	}
 
 	return nil
@@ -238,21 +241,21 @@ func NewControlPacketWithHeader(fh FixedHeader) (ControlPacket, error) {
 	case Unsuback:
 		return &UnsubackPacket{FixedHeader: fh}, nil
 	case Pingreq:
-		if fh.Qos == 1 {
-			return &MembershipCheckreqPacket{FixedHeader: fh}, nil //PubSubChk
-		} else if fh.Qos == 2 {
-			return &MultiAckreqPacket{FixedHeader: fh}, nil //PubSubChk
-		} else {
-			return &PingreqPacket{FixedHeader: fh}, nil //regular case fallback
-		}
+		// if fh.Qos == 1 {
+		// 	return &MembershipCheckreqPacket{FixedHeader: fh}, nil //PubSubChk
+		// } else if fh.Qos == 2 {
+		// 	return &MultiAckreqPacket{FixedHeader: fh}, nil //PubSubChk
+		// } else {
+		return &PingreqPacket{FixedHeader: fh}, nil //regular case fallback
+		// }
 	case Pingresp:
-		if fh.Qos == 1 {
-			return &MembershipCheckrespPacket{FixedHeader: fh}, nil //PubSubChk
-		} else if fh.Qos == 2 {
-			return &MultiAckrespPacket{FixedHeader: fh}, nil //PubSubChk
-		} else {
-			return &PingrespPacket{FixedHeader: fh}, nil //regular case fallback
-		}
+		// if fh.Qos == 1 {
+		// 	return &MembershipCheckrespPacket{FixedHeader: fh}, nil //PubSubChk
+		// } else if fh.Qos == 2 {
+		// 	return &MultiAckrespPacket{FixedHeader: fh}, nil //PubSubChk
+		// } else {
+		return &PingrespPacket{FixedHeader: fh}, nil //regular case fallback
+		// }
 	}
 	return nil, fmt.Errorf("unsupported packet type 0x%x", fh.MessageType)
 }

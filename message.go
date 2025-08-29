@@ -19,7 +19,6 @@
 package mqtt
 
 import (
-	"log"
 	"net/url"
 	"sync"
 
@@ -77,12 +76,12 @@ func (m *message) Payload() []byte {
 }
 
 func (m *message) Ack() {
-	log.Println("Ack", m)
+	// log.Println("Ack", m)
 	m.once.Do(m.ack)
 }
 
 func messageFromPublish(p *packets.PublishPacket, ack func()) Message {
-	log.Println("messageFromPublish", p)
+	// log.Println("messageFromPublish")
 	return &message{
 		duplicate: p.Dup,
 		qos:       p.Qos,

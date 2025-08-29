@@ -18,6 +18,7 @@ package packets
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 )
@@ -27,9 +28,10 @@ import (
 type PingrespPacket struct {
 	FixedHeader
 
-	ChkFlag    bool     //PubSubChk
-	MessageID  uint16   //PubSubChk
-	Signatures [][]byte // //PubSubChk - List of aggregated signatures
+	// ChkFlag    bool     //PubSubChk
+	MessageID  uint16            //PubSubChk
+	Signatures [][]byte          // //PubSubChk - List of aggregated signatures
+	Proofs     map[string][]byte //PubSubChk - List of membership proofs
 }
 
 func (pr *PingrespPacket) String() string {
@@ -40,14 +42,15 @@ func (pr *PingrespPacket) Write(w io.Writer) error {
 	//PubSubChk
 	var body bytes.Buffer
 	var err error
-	//PubSubChk
-	if pr.ChkFlag {
-		body.WriteByte(boolToByte(pr.ChkFlag) << 1)
-		body.Write(encodeUint16(pr.MessageID))
-		for _, signature := range pr.Signatures {
-			body.Write(encodeBytes(signature))
-		}
-	}
+	// //PubSubChk
+	// if pr.ChkFlag {
+	// 	body.WriteByte(boolToByte(pr.ChkFlag) << 1)
+	// 	body.Write(encodeUint16(pr.MessageID))
+	// 	for _, signature := range pr.Signatures {
+	// 		body.Write(encodeBytes(signature))
+	// 	}
+	// }
+	//I guess no need to unpack in the client?
 	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()
 	//PubSubChk - Writes the body (which was not there in the original protocol)
@@ -61,20 +64,40 @@ func (pr *PingrespPacket) Write(w io.Writer) error {
 // header has been read
 func (pr *PingrespPacket) Unpack(b io.Reader) error {
 	var err error
-	log.Println("Unpacking PingrespPacket")
-	options, err := decodeByte(b)
-	if err != nil {
-		return nil
-	}
-	//PubSubChk
-	pr.ChkFlag = 1&(options>>1) > 0
-	if pr.ChkFlag {
-		pr.MessageID, err = decodeUint16(b)
-		for signature, err := decodeBytes(b); err == nil && signature != nil; signature, err = decodeBytes(b) {
-			pr.Signatures = append(pr.Signatures, signature)
-		}
-	}
+	log.Println("Unpacking PingrespPacket - remaining length:", pr.RemainingLength)
 
+	switch pr.Qos {
+	case 0:
+		log.Println("Regular Pingresp")
+		return nil
+	case 1:
+		//membership proof
+		log.Println("Unpacking membership proof")
+		//pr.MessageID, err = decodeUint16(b) TODO IMPLEMENT MESSAGE ID
+		proofs := make(map[string][]byte)
+		read := 0
+		for read != pr.RemainingLength {
+			var proof []byte
+			var topic string
+			topic, err := decodeString(b)
+			if err != nil {
+				return err
+			}
+			proof, err = decodeBytes(b)
+			if err != nil {
+				return err
+			}
+			proofs[topic] = proof
+			read += 4 + len(proof) + len(topic) //2 bytes for length prefix + length of the proof
+		}
+		pr.Proofs = proofs
+		return nil
+	case 2:
+		//multiack
+	default:
+		err = fmt.Errorf("Qos field error")
+		return err
+	}
 	return err
 }
 

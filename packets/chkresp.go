@@ -14,6 +14,7 @@
  *    Allan Stockdill-Mander
  */
 
+// NOTE: THIS CONSTRUCTION IS DEPRECATED
 package packets
 
 import (

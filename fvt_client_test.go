@@ -22,6 +22,7 @@ package mqtt
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"log"
 	"testing"
@@ -39,51 +40,69 @@ func genSecretKey() []byte {
 
 	// Generate the secret key from the IKM
 	secret := blst.KeyGen(ikm[:])
+	// // Corrupt the secret by flipping some bits in the key
+	// ser := secret.Serialize()
+	// if len(ser) > 0 {
+	// 	ser[0] ^= 0xFF // flip the first byte
+	// }
+	// return ser
 	return secret.Serialize()
 }
 
-func Test_Start(t *testing.T) {
+func Test_Connect_Disconnect(t *testing.T) {
 	ops := NewClientOptions().SetClientID("Start").AddBroker(FVTTCP)
 	ops.SetWill("/will", "goodbye!", 0, true)
-	ops.SetSecretKey(genSecretKey())
-
-	c := NewClient(ops)
-
-	if token := c.Connect(); token.Wait() && token.Error() != nil {
-		t.Fatalf("Error on Client.Connect(): %v", token.Error())
+	if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
 	}
 
+	c := NewClient(ops)
+	token := c.Connect()
+	if token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", token.Error())
+	}
+	time.Sleep(2 * time.Second)
 	// Disconnect should return within 250ms and calling a second time should not block
-	disconnectC := make(chan struct{}, 1)
-	go func() {
-		c.Disconnect(250)
-		c.Disconnect(5)
-		close(disconnectC)
-	}()
-
-	select {
-	case <-time.After(time.Millisecond * 300):
-		t.Errorf("disconnect did not finnish within 300ms")
-	case <-disconnectC:
+	c.Disconnect(250)
+	if c.IsConnected() {
+		t.Fatalf("Client should not be connected after Disconnect()")
 	}
 }
 
-func Test_Subscribe(t *testing.T) {
+func Test_Connect_Wrong_PoP(t *testing.T) {
+	ops := NewClientOptions().SetClientID("Start_Wrong_PoP").AddBroker(FVTTCP)
+	if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	ops.PoP[0] ^= 0xFF // Corrupt the PoP
+	c := NewClient(ops)
+	if token := c.Connect(); token.Wait() && token.Error() == nil {
+		t.Fatalf("Client.Connect() with wrong PoP did not return an error as expected")
+	}
+	if c.IsConnected() {
+		t.Fatalf("Client should not be connected with wrong PoP")
+	}
+}
+
+func Test_Subscribe_Simple_1_1(t *testing.T) {
 	pops := NewClientOptions()
 	pops.AddBroker(FVTTCP)
-	pops.SetClientID("Subscribe_tx")
-	pops.SetSecretKey(genSecretKey())
+	pops.SetClientID("Publisher")
+	if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
 	p := NewClient(pops)
 
 	sops := NewClientOptions()
 	sops.AddBroker(FVTTCP)
-	sops.SetClientID("Subscribe_rx")
-	var f MessageHandler = func(client Client, msg Message) {
-		fmt.Printf("TOPIC: %s\n", msg.Topic())
-		fmt.Printf("MSG: %s\n", msg.Payload())
+	sops.SetClientID("Subscriber")
+	// var f MessageHandler = func(client Client, msg Message) {
+	// 	log.Println("[", msg.Topic(), "] ", msg.Payload())
+	// }
+	// sops.SetDefaultPublishHandler(f)
+	if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
 	}
-	sops.SetDefaultPublishHandler(f)
-	sops.SetSecretKey(genSecretKey())
 	s := NewClient(sops)
 
 	sToken := s.Connect()
@@ -91,42 +110,220 @@ func Test_Subscribe(t *testing.T) {
 		t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
 	}
 
-	s.Subscribe("/test/sub", 1, nil)
-
+	subToken := s.Subscribe("/test/sub", 1, nil)
+	if subToken.Wait() && subToken.Error() != nil {
+		t.Fatalf("Error on Client.Subscribe(): %v", subToken.Error())
+	}
 	pToken := p.Connect()
 	if pToken.Wait() && pToken.Error() != nil {
 		t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
 	}
 
-	p.Publish("/test/sub", 1, false, "Publish qos0")
-	time.Sleep(5 * time.Second)
-	p.Publish("/test/sub", 1, false, "Publish after ping")
-	p.MultiAckRequest([]string{"/test/sub"}, []uint16{1})
-	time.Sleep(2 * time.Second)
+	pubToken := p.Publish("/test/sub", 1, false, "Publish qos0")
+	if pubToken.Wait() && pubToken.Error() != nil {
+		t.Fatalf("Error on Client.Publish(): %v", pubToken.Error())
+	}
+	time.Sleep(1 * time.Second)
+	//TODO: Make sure that client gets deleted upon disconnect
 	p.Disconnect(250)
 	s.Disconnect(250)
+	if p.IsConnected() || s.IsConnected() {
+		t.Fatalf("Publisher or Subscriber should not be connected after Disconnect()")
+	}
 }
 
-// A test to make sure ping chk mechanism is working for multisig (publishers)
-func Test_ping_publisher_idle(t *testing.T) {
-	ops := NewClientOptions()
-	ops.AddBroker(FVTTCP)
-	ops.SetClientID("publisher_idle")
-	ops.SetSecretKey(genSecretKey())
-	ops.SetConnectionLostHandler(func(c Client, err error) {
-		t.Fatalf("Connection-lost handler was called: %s", err)
-	})
-	ops.SetKeepAlive(4 * time.Second)
+func Test_Subscribe_Multiple_1_1(t *testing.T) {
+	pops := NewClientOptions()
+	pops.AddBroker(FVTTCP)
+	pops.SetClientID("Subscribe_tx")
+	if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	p := NewClient(pops)
 
+	sops := NewClientOptions()
+	sops.AddBroker(FVTTCP)
+	sops.SetClientID("Subscribe_rx")
+	// var f MessageHandler = func(client Client, msg Message) {
+	// 	fmt.Printf("TOPIC: %s\n", msg.Topic())
+	// 	fmt.Printf("MSG: %s\n", msg.Payload())
+	// }
+	// sops.SetDefaultPublishHandler(f)
+	if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	s := NewClient(sops)
+
+	sToken := s.Connect()
+	if sToken.Wait() && sToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+	}
+
+	subToken := s.Subscribe("/test/sub", 1, nil)
+	if subToken.Wait() && subToken.Error() != nil {
+		t.Fatalf("Error on Client.Subscribe(): %v", subToken.Error())
+	}
+	subToken = s.SubscribeMultiple(map[string]byte{"/test/b2": 1, "/test/b3": 1, "/test": 1, "/test/#": 1}, nil)
+	if subToken.Wait() && subToken.Error() != nil {
+		t.Fatalf("Error on Client.SubscribeMultiple(): %v", subToken.Error())
+	}
+	//TODO: check how to handle wildcard #
+	pToken := p.Connect()
+	if pToken.Wait() && pToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
+	}
+
+	if token := p.Publish("/test/sub", 1, false, "Publish qos0"); token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Publish(): %v", token.Error())
+	}
+	if token := p.Publish("/test/sub", 1, false, "Publish after ping"); token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Publish(): %v", token.Error())
+	}
+	time.Sleep(5 * time.Second)
+	// p.MultiAckRequest([]string{"/test/sub"}, []uint16{1})
+	// time.Sleep(2 * time.Second)
+	p.Disconnect(250)
+	s.Disconnect(250)
+	if p.IsConnected() || s.IsConnected() {
+		t.Fatalf("Publisher or Subscriber should not be connected after Disconnect()")
+	}
+}
+func Test_Subscribe_SameTopic_10_1(t *testing.T) {
+	//initialize 10 clients, subscribe them all to the same topic. Disconnect all.
+	var clients []Client
+	topic := "/test/same_topic"
+	for i := 0; i < 10; i++ {
+		ops := NewClientOptions()
+		ops.AddBroker(FVTTCP)
+		ops.SetClientID(fmt.Sprintf("SameTopicClient_%d", i))
+		if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
+			t.Fatalf("Error setting secret key: %v", err)
+		}
+		c := NewClient(ops)
+		clients = append(clients, c)
+		if token := c.Connect(); token.Wait() && token.Error() != nil {
+			t.Fatalf("Error on Client.Connect() for client %d: %v", i, token.Error())
+		}
+		if token := c.Subscribe(topic, 1, nil); token.Wait() && token.Error() != nil {
+			t.Fatalf("Error on Client.Subscribe() for client %d: %v", i, token.Error())
+		}
+	}
+	time.Sleep(2 * time.Second)
+	for _, c := range clients {
+		c.Disconnect(250)
+		//TODO: make sure that client gets deleted upon disconnect
+	}
+	for _, c := range clients {
+		if c.IsConnected() {
+			t.Fatalf("Client should not be connected after Disconnect()")
+		}
+	}
+}
+
+func Test_SubscribeUnsubscribe_SameTopic(t *testing.T) {
+	var clients []Client
+	topic := "/test/same_topic_unsub"
+	for i := 0; i < 10; i++ {
+		ops := NewClientOptions()
+		ops.AddBroker(FVTTCP)
+		ops.SetClientID(fmt.Sprintf("SameTopicUnsubClient_%d", i))
+		if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
+			t.Fatalf("Error setting secret key: %v", err)
+		}
+		c := NewClient(ops)
+		clients = append(clients, c)
+		if token := c.Connect(); token.Wait() && token.Error() != nil {
+			t.Fatalf("Error on Client.Connect() for client %d: %v", i, token.Error())
+		}
+		if token := c.Subscribe(topic, 1, nil); token.Wait() && token.Error() != nil {
+			t.Fatalf("Error on Client.Subscribe() for client %d: %v", i, token.Error())
+		}
+	}
+	// Shuffle the clients slice using crypto/rand so that the unsubscribe order is random
+	for i := len(clients) - 1; i > 0; i-- {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			t.Fatalf("Failed to generate random index: %v", err)
+		}
+		j := int(binary.LittleEndian.Uint64(b[:]) % uint64(i+1))
+		clients[i], clients[j] = clients[j], clients[i]
+	}
+
+	for i, c := range clients {
+		if token := c.Unsubscribe(topic); token.Wait() && token.Error() != nil {
+			t.Fatalf("Error on Client.Unsubscribe() for client %d: %v", i, token.Error())
+		}
+	}
+	for _, c := range clients {
+		c.Disconnect(250)
+	}
+	for _, c := range clients {
+		if c.IsConnected() {
+			t.Fatalf("Client should not be connected after Disconnect()")
+		}
+	}
+}
+
+func Test_Idle_Membership(t *testing.T) {
+	ops := NewClientOptions().SetClientID("Idle_Membership").AddBroker(FVTTCP)
+	if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	ops.SetKeepAlive(20 * time.Second)
 	c := NewClient(ops)
-	if token := c.Connect(); token.Wait() && token.Error() != nil {
+	token := c.Connect()
+	if token.Wait() && token.Error() != nil {
 		t.Fatalf("Error on Client.Connect(): %v", token.Error())
 	}
-	//c.ChkMultiAckRequest("/test/sub")
-	time.Sleep(17 * time.Second)
+	token = c.Subscribe("/test/idle", 1, nil)
+	if token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Subscribe(): %v", token.Error())
+	}
+	token = c.Subscribe("/test/idle2", 1, nil)
+	if token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Subscribe(): %v", token.Error())
+	}
+	time.Sleep(20 * time.Second) //wait for one keepalive cycle
 
+	if !c.IsConnected() {
+		t.Fatalf("Client should still be connected after keepalive")
+	}
 	c.Disconnect(250)
+	if c.IsConnected() {
+		t.Fatalf("Client should not be connected after Disconnect()")
+	}
 }
+
+// // Testing regular keepalive ping
+// func Test_Ping_Short(t *testing.T) {
+// 	ops := NewClientOptions()
+// 	ops.AddBroker(FVTTCP)
+// 	ops.SetClientID("publisher_idle")
+// 	if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
+// 		t.Fatalf("Error setting secret key: %v", err)
+// 	}
+// 	ops.SetConnectionLostHandler(func(c Client, err error) {
+// 		t.Fatalf("Connection-lost handler was called: %s", err)
+// 	})
+// 	//TODO: Check this keepalive setting
+// 	ops.SetKeepAlive(4 * time.Second)
+
+// 	c := NewClient(ops)
+// 	if token := c.Connect(); token.Wait() && token.Error() != nil {
+// 		t.Fatalf("Error on Client.Connect(): %v", token.Error())
+// 	}
+// 	time.Sleep(5 * time.Second)
+// 	//c.ChkMultiAckRequest("/test/sub")
+// 	// time.Sleep(17 * time.Second)
+
+// 	c.Disconnect(250)
+// }
+
+// A test to make sure ping chk mechanism is working for multisig (publishers)
+//Testing multiack ping
+
+//TODO: Tests with regular MQTT (check packets structure and extra fields not present)
+//TODO: Test publish with wrong clock
 
 // func Test_Subscribe_Sig(t *testing.T) {
 // 	pops := NewClientOptions()

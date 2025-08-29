@@ -3,7 +3,9 @@ package mqtt
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"log"
+	"net/http"
 
 	blst "github.com/supranational/blst/bindings/go"
 	mt "github.com/txaty/go-merkletree"
@@ -15,7 +17,7 @@ type Signature = blst.P1Affine
 type AggregateSignature = blst.P1Aggregate
 type AggregatePublicKey = blst.P2Aggregate
 
-const DST = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_"
+const DST = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_"
 
 type clocksVector = map[string]uint16
 
@@ -24,7 +26,7 @@ type extPubKey struct {
 }
 
 func (t *extPubKey) Serialize() ([]byte, error) {
-	return t.key.Serialize(), nil //TODO PubSubChk: consider additionally saving client's PK as bytes in the client state (so that there is no need for conversion)
+	return t.key.Compress(), nil //TODO PubSubChk: consider additionally saving client's PK as bytes in the client state (so that there is no need for conversion)
 }
 
 // helper function (if really needed)
@@ -34,19 +36,48 @@ func encodeUint16(num uint16) []byte {
 	return bytesResult
 }
 
-func membershipCheck(topicHashes map[string][]byte, pubkey *PublicKey, proofs map[string][]byte) map[string]bool {
-	results := make(map[string]bool, len(topicHashes))
+func (c *client) membershipCheck(proofs map[string][]byte) map[string]bool {
+	results := make(map[string]bool, len(c.topicRoots))
+
+	topics := make([]string, 0, len(c.topicRoots))
+	for topic := range c.topicRoots {
+		topics = append(topics, topic)
+	}
+	//Client requests Get root hash for topic 1 and 2 Merkle trees in their latest version
+	reqBodyMap := RootRequest{
+		UserID: c.options.ClientID,
+		Topics: topics, //list of topics to check
+		//Generation: []uint32{0},
+	}
+	reqBodyBytes, err := json.Marshal(reqBodyMap)
+	if err != nil {
+		log.Printf("Error marshalling request body: %v", err)
+	}
+	resp, _ := http.Post("http://localhost:443/root", "application/json", bytes.NewBuffer(reqBodyBytes))
+	defer resp.Body.Close()
+
+	var isMember map[string]RootHash
+	err = json.NewDecoder(resp.Body).Decode(&isMember)
+	if err != nil {
+		log.Printf("Error decoding is_member: %v", err)
+	}
+	for topic, member := range isMember {
+		if c.topicRoots[topic] == nil {
+			c.topicRoots[topic] = make(map[uint16][]byte)
+		}
+		c.topicRoots[topic][member.Generation] = member.Hash //store the root hash for the topic
+	}
 
 	block := &extPubKey{key: new(PublicKey)}
-	block.key = pubkey
-	for topic, topicHash := range topicHashes {
+	block.key = new(PublicKey).Uncompress(c.options.PublicKey)
+	for topic, topicHash := range c.topicRoots {
 		proof, err := DeserializeProof(proofs[topic])
 		if err != nil {
 			log.Println("Failed to deserialize proof for topic:", topic)
 		}
-		ok, err := mt.Verify(block, proof, topicHash, nil)
+		ok, err := mt.Verify(block, proof, topicHash[0], nil)
 		if err != nil {
-			log.Println("Err:", err)
+			log.Println("Generic error during verification:", err)
 		} else {
 			results[topic] = ok
 		}
@@ -111,4 +142,16 @@ func DeserializeProof(data []byte) (*mt.Proof, error) {
 		Siblings: siblings,
 		Path:     path,
 	}, nil
+}
+
+type RootRequest struct {
+	UserID     string   `json:"user_id"`    //H(pk)
+	Topics     []string `json:"topics"`     //empty: defaults to all topics/latest version
+	Generation []uint32 `json:"generation"` //TODO: change to the hash of the last message (compliant with PKI logic)
+}
+
+// Struct for /root response (creates the set of root hashes and versions)
+type RootHash struct {
+	Hash       []byte
+	Generation uint16
 }

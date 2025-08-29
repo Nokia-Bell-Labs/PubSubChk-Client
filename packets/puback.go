@@ -19,7 +19,6 @@ package packets
 import (
 	"fmt"
 	"io"
-	"log"
 )
 
 // PubackPacket is an internal representation of the fields of the
@@ -39,12 +38,11 @@ func (pa *PubackPacket) Write(w io.Writer) error {
 	var err error
 	pa.FixedHeader.RemainingLength = 2
 	if pa.Signature != nil {
-		pa.FixedHeader.RemainingLength += len(pa.Signature) //PubSubChk
+		pa.FixedHeader.RemainingLength += len(encodeBytes(pa.Signature)) //PubSubChk
 	}
 	packet := pa.FixedHeader.pack()
 	packet.Write(encodeUint16(pa.MessageID))
 	if pa.Signature != nil {
-		log.Println("Puback signature length", len(pa.Signature))
 		packet.Write(encodeBytes(pa.Signature)) //PubSubChk
 	}
 	_, err = packet.WriteTo(w)

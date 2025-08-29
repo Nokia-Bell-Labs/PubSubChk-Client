@@ -23,6 +23,8 @@ package mqtt
 
 import (
 	"crypto/tls"
+	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -120,6 +122,7 @@ type ClientOptions struct {
 	Dialer                  *net.Dialer
 	CustomOpenConnectionFn  OpenConnectionFunc
 	AutoAckDisabled         bool
+	AsyncClocks             bool
 }
 
 // NewClientOptions will create a new ClientClientOptions type with some
@@ -150,13 +153,14 @@ func NewClientOptions() *ClientOptions {
 		ProtocolVersion:         0,
 		protocolVersionExplicit: false,
 		KeepAlive:               30,
-		MembershipChkInterval:   300 * time.Second, // PubSubChk
+		MembershipChkInterval:   3 * time.Second, // PubSubChk
 		PingTimeout:             10 * time.Second,
 		ConnectTimeout:          30 * time.Second,
 		MaxReconnectInterval:    10 * time.Minute,
 		AutoReconnect:           true,
 		ConnectRetryInterval:    30 * time.Second,
 		ConnectRetry:            false,
+		DefaultPublishHandler:   func(client Client, msg Message) {},
 		Store:                   nil,
 		OnConnect:               nil,
 		OnConnectionLost:        DefaultConnectionLostHandler,
@@ -168,6 +172,7 @@ func NewClientOptions() *ClientOptions {
 		Dialer:                  &net.Dialer{Timeout: 30 * time.Second},
 		CustomOpenConnectionFn:  nil,
 		AutoAckDisabled:         false,
+		AsyncClocks:             false,
 	}
 	return o
 }
@@ -230,19 +235,27 @@ func (o *ClientOptions) SetPassword(p string) *ClientOptions {
 // SetSecretKey will prepare the secret BLS key, derive the public key to be
 // used by this client when connecting to the MQTT broker. Note: without the
 // use of SSL/TLS, the public key will be sent in plaintext across the wire.
-func (o *ClientOptions) SetSecretKey(secretKey []byte) *ClientOptions {
+func (o *ClientOptions) SetSecretKey(secretKey []byte) (*ClientOptions, error) {
 	o.SecretKey = new(blst.SecretKey).Deserialize(secretKey)
 	publicKey := new(PublicKeyMinSig).From(o.SecretKey)
 	o.PublicKey = publicKey.Compress()
 	o.ChkSeparator = "proofproof"
-	o.ChkScheme = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_"
+	o.ChkScheme = DST
 	o.PoP = new(SignatureMinSig).Sign(o.SecretKey, o.PublicKey, []byte(DST)).Compress()
-	if !new(SignatureMinSig).VerifyCompressed(o.PoP, true, o.PublicKey, true, nil, nil) {
-		ERROR.Println("Failed to verify PoP signature")
-	}
-	//PubSubChk TODO: Handler here?
 
-	return o
+	if !new(SignatureMinSig).VerifyCompressed(o.PoP, true, o.PublicKey, true, o.PublicKey, []byte(o.ChkScheme)) {
+		log.Println("Failed to verify PoP signature")
+		o.SecretKey = nil
+		o.PublicKey = nil
+		o.PoP = nil
+		o.ChkSeparator = ""
+		o.ChkScheme = ""
+		err := fmt.Errorf("Failed to verify PoP signature")
+		return o, err
+	} // else {
+	// 	log.Println("PoP signature verified successfully")
+	// }
+	return o, nil
 }
 
 // SetCredentialsProvider will set a method to be called by this client when

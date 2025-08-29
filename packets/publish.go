@@ -87,6 +87,7 @@ func (p *PublishPacket) Unpack(b io.Reader) error {
 	if payloadLength < 0 {
 		return fmt.Errorf("error unpacking publish, payload length < 0")
 	}
+	//parsing of the PubSubChk fields in matchAndDispatch function
 	p.Payload = make([]byte, payloadLength)
 	_, err = b.Read(p.Payload)
 

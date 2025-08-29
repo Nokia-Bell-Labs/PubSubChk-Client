@@ -20,6 +20,7 @@ package mqtt
 
 import (
 	"log"
+	"os"
 )
 
 type (
@@ -56,8 +57,8 @@ func (l *StdLogger) Printf(format string, v ...interface{}) {
 }
 
 var (
-	ERROR    Logger = NOOPLogger{} //&StdLogger{prefix: "[ERROR]", logger: log.New(os.Stdout, "", log.LstdFlags)}
-	CRITICAL Logger = NOOPLogger{} //&StdLogger{prefix: "[CRITICAL]", logger: log.New(os.Stdout, "", log.LstdFlags)}
-	WARN     Logger = NOOPLogger{} //&StdLogger{prefix: "[WARN]", logger: log.New(os.Stdout, "", log.LstdFlags)}
-	DEBUG    Logger = NOOPLogger{} //&StdLogger{prefix: "[DEBUG]", logger: log.New(os.Stdout, "", log.LstdFlags)}
+	ERROR    Logger = &StdLogger{prefix: "[ERROR]", logger: log.New(os.Stdout, "", log.LstdFlags)}
+	CRITICAL Logger = &StdLogger{prefix: "[CRITICAL]", logger: log.New(os.Stdout, "", log.LstdFlags)}
+	WARN     Logger = &StdLogger{prefix: "[WARN]", logger: log.New(os.Stdout, "", log.LstdFlags)}
+	DEBUG    Logger = &StdLogger{prefix: "[DEBUG]", logger: log.New(os.Stdout, "", log.LstdFlags)} //NOOPLogger{}
 )

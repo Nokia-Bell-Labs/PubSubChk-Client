@@ -128,17 +128,19 @@ type Client interface {
 // clients are safe for concurrent use by multiple
 // goroutines
 type client struct {
-	lastSent        atomic.Value // time.Time - the last time a packet was successfully sent to network
-	lastReceived    atomic.Value // time.Time - the last time a packet was successfully received from network
-	pingOutstanding int32        // set to 1 if a ping has been sent but response not ret received
+	lastSent           atomic.Value // time.Time - the last time a packet was successfully sent to network
+	lastReceived       atomic.Value // time.Time - the last time a packet was successfully received from network
+	lastLookupSent     atomic.Value // PubSubChk
+	lastLookupReceived atomic.Value // PubSubChk
 
-	membershipcheckOutstanding int32 //PubSubChk - set to 1 if a membership check has been sent but response not received
+	pingOutstanding int32 // set to 1 if a ping has been sent but response not ret received
 
-	lastClocks    map[string]uint16   //PubSubChk - FOR PUBLISHERS maps topics->lastClock
-	unackedClocks map[string][]uint16 //PubSubChk - FOR PUBLISHERS for each topic, a list of message clocks sent out but whose subscribers'signature has not been verified yet
-
-	publishersMap map[PublicKey]clocksVector //PubSubChk - map of publishers' public keys to their clocks vectors
-	topicHashes   map[string][]byte          //PubSubChk - map of the latest tree hashes for each topic (CONSIDER DEPRECATING)
+	membershipcheckOutstanding int32                        //PubSubChk - set to 1 if a membership check has been sent but response not received
+	lastClocks                 map[string]uint16            //PubSubChk - FOR PUBLISHERS maps topics->lastClock
+	unackedClocks              map[string][]uint16          //PubSubChk - FOR PUBLISHERS for each topic, a list of message clocks sent out but whose subscribers'signature has not been verified yet
+	publishersMap              map[PublicKey]clocksVector   //PubSubChk - map of publishers' public keys to their clocks vectors
+	topicRoots                 map[string]map[uint16][]byte //PubSubChk - for each topic a set of generations of the root hash. TODO Element should be deleted when merkle tree is verified
+	membershipProofs           map[string]map[uint16][]byte //PubSubChk - TODO for each topic and tree generation, a merkle membership proof. Roots and proofs must ultimately match.
 
 	status     connectionStatus // see constants in status.go for values
 	messageIds                  // effectively a map from message id to token completor
@@ -190,7 +192,7 @@ func NewClient(o *ClientOptions) Client {
 	c.lastClocks = make(map[string]uint16)
 	c.unackedClocks = make(map[string][]uint16)
 	c.publishersMap = make(map[PublicKey]clocksVector)
-	c.topicHashes = make(map[string][]byte)
+	c.topicRoots = make(map[string]map[uint16][]byte)
 	return c
 }
 
@@ -614,6 +616,9 @@ func (c *client) startCommsWorkers(conn net.Conn, connectionUp connCompletedFn, 
 		go keepalive(c, conn)
 	}
 	if c.options.SecretKey != nil {
+		atomic.StoreInt32(&c.membershipcheckOutstanding, 0) // PubSubChk
+		c.lastLookupReceived.Store(time.Now())
+		c.lastLookupSent.Store(time.Now())
 		c.workers.Add(1)
 		go membershipcheck(c, conn) // PubSubChk - start membership check routine
 	}
@@ -769,8 +774,8 @@ func (c *client) stopCommsWorkers() chan struct{} {
 // Returns a token to track delivery of the message to the broker
 func (c *client) MultiAckRequest(topics []string, clocks []uint16) Token {
 	token := newToken(packets.MultiAckreq).(*ChkMultiAckToken)
-	DEBUG.Println(CLI, "enter ChkMultiAckRequest")
-	log.Println("MultiAckCheck")
+	//DEBUG.Println(CLI, "enter ChkMultiAckRequest")
+	log.Println("MultiAckCheck (CONTROLLARE)")
 	if !c.IsConnected() {
 		token.setError(ErrNotConnected)
 		return token
@@ -852,7 +857,11 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 		pub.Clock = c.lastClocks[topic]
 		data := append(append(pub.Payload, pub.PublicKey...), encodeUint16(pub.Clock)...)
 		pub.Signature = new(Signature).Sign(c.options.SecretKey, data, []byte(DST)).Compress()
-		//pub.Qos = 1
+		if !(new(SignatureMinSig).VerifyCompressed(pub.Signature, true, pub.PublicKey, true, data, []byte(DST))) {
+			log.Println("ERROR: Signature generation failed")
+			token.setError(fmt.Errorf("error signing the message"))
+			return token
+		}
 	}
 
 	if pub.Qos != 0 && pub.MessageID == 0 {
@@ -949,7 +958,6 @@ func (c *client) Subscribe(topic string, qos byte, callback MessageHandler) Toke
 		sub.MessageID = mID
 		token.messageID = mID
 	}
-	DEBUG.Println(CLI, sub.String())
 
 	if c.options.ResumeSubs { // Only persist if we need this to resume subs after a disconnection
 		persistOutbound(c.persist, sub)
@@ -971,6 +979,13 @@ func (c *client) Subscribe(topic string, qos byte, callback MessageHandler) Toke
 		case c.oboundP <- &PacketAndToken{p: sub, t: token}:
 		case <-time.After(subscribeWaitTimeout):
 			token.setError(errors.New("subscribe was broken by timeout"))
+		}
+	}
+	if c.options.SecretKey != nil {
+		if c.topicRoots[topic] == nil {
+			c.topicRoots[topic] = make(map[uint16][]byte)
+		} else {
+			log.Println("WARNING: Already subscribed to topic")
 		}
 	}
 	DEBUG.Println(CLI, "exit Subscribe")
@@ -1322,10 +1337,23 @@ func (c *client) persistInbound(m packets.ControlPacket) {
 func (c *client) pingRespReceived() {
 	atomic.StoreInt32(&c.pingOutstanding, 0)
 }
-
-func (c *client) getTopicHashes() map[string][]byte {
-	return c.topicHashes
+func (c *client) membershipCheckRespReceived() { //PubSubChk
+	atomic.StoreInt32(&c.membershipcheckOutstanding, 0)
 }
-func (c *client) getPubKey() *PublicKey {
+
+func (c *client) getRoots(topic string) map[uint16][]byte { //PubSubChk
+	return c.topicRoots[topic]
+}
+func (c *client) getPubKey() *PublicKey { //PubSubChk
 	return new(PublicKey).Uncompress(c.options.PublicKey)
+}
+func (c *client) getAllPublishersMap() map[PublicKey]clocksVector { //PubSubChk
+	return c.publishersMap
+}
+func (c *client) setClock(pk PublicKey, topic string, clock uint16) { //PubSubChk
+	c.publishersMap[pk][topic] = clock
+	log.Println("Clocks set!", c.publishersMap)
+}
+func (c *client) isAsyncClocks() bool { //PubSubChk
+	return c.options.AsyncClocks
 }

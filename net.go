@@ -20,10 +20,14 @@
 package mqtt
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
@@ -201,36 +205,40 @@ func startIncomingComms(conn io.Reader,
 
 			switch m := msg.(type) {
 			case *packets.PingrespPacket:
-				if m.Qos == 0 {
+				log.Println(m.Qos)
+				switch m.Qos {
+				case 0:
+					c.pingRespReceived()
 					DEBUG.Println(NET, "startIncomingComms: received pingresp")
-					if !m.Retain {
-						c.pingRespReceived()
-					} else if m.MessageID != 0 {
-						DEBUG.Println(NET, "startIncomingComms: received multiackreq")
-						// TODO Callback Lode PubSubChk
-						token := c.getToken(m.MessageID)
-						if t, ok := token.(*ChkMultiAckToken); ok {
-							DEBUG.Println(NET, "startIncomingComms: received multiackreq token", t)
+				case 1:
+					DEBUG.Println(NET, "startIncomingComms: received membership check")
+					// token := c.getToken(m.MessageID)
+					// 	if t, ok := token.(*ChkMultiAckToken); ok {
+					// 		DEBUG.Println(NET, "startIncomingComms: received multiackreq token", t)
+					// 	}
+					// 	token.flowComplete()
+					// 	c.freeID(m.MessageID)
+					// }
+					log.Println("Received membership check response:", m)
+					c.membershipCheckRespReceived() //PubSubChk
+					for _, ok := range c.membershipCheck(m.Proofs) {
+						if !ok {
+							log.Println("ERROR: Failed to verify membership proofs - Consider harder disconnection methods")
 						}
-						token.flowComplete()
-						c.freeID(m.MessageID)
 					}
-				} else if m.Qos == 1 {
-					// PubSubChk handle membership proof check
-
-				} else if m.Qos == 2 {
+				case 2:
 					// PubSubChk handle multi acks check
+					log.Println("Received multi ack response:", m)
 				}
-			case *packets.MembershipCheckrespPacket:
-				//put the packet on a channel as in case of a publish?
-				//TODO
-				//parse the membership proofs - they are in the form topic_string_hash->proof in alphabetical order
-				//take each hash and check if the corresponding topic on the client is there, if not append a blank proof, else append topic string and proof to a map
-				//m.Unpack()
-				go func() {
-					results := membershipCheck(c.getTopicHashes(), c.getPubKey(), m.Proofs)
-					log.Println(results)
-				}()
+			// case *packets.MembershipCheckrespPacket:
+			// 	//put the packet on a channel as in case of a publish?
+			// 	//TODO
+			// 	//parse the membership proofs - they are in the form topic_string_hash->proof in alphabetical order
+			// 	//take each hash and check if the corresponding topic on the client is there, if not append a blank proof, else append topic string and proof to a map
+			// 	//m.Unpack()
+			// 	go func() {
+			// 		// log.Println(results)
+			// 	}()
 
 			case *packets.SubackPacket:
 				DEBUG.Println(NET, "startIncomingComms: received suback, id:", m.MessageID)
@@ -241,6 +249,32 @@ func startIncomingComms(conn io.Reader,
 					for i, qos := range m.ReturnCodes {
 						t.subResult[t.subs[i]] = qos
 					}
+					if !c.isAsyncClocks() && c.getPubKey() != nil { //PubSubChk
+						log.Println("Downloading clocks for new topic(s):", t.subs)
+						joined := strings.Join(t.subs, "&")
+						b64 := base64.StdEncoding.EncodeToString([]byte(joined))
+						resp, err := http.Get("http://localhost:443/clocks?topics=" + b64)
+						if err != nil || resp.StatusCode != 200 {
+							log.Println("Failed to fetch clocks from localhost:", err)
+							log.Println("INFO: server error is treated as new topic") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found
+							empty := []byte(`{}`)
+							resp = &http.Response{
+								Body: io.NopCloser(bytes.NewReader(empty)),
+							}
+						}
+						defer resp.Body.Close()
+						clocks := make(map[string]map[PublicKey]uint16)
+						if err := json.NewDecoder(resp.Body).Decode(&clocks); err != nil {
+							log.Println("ERROR: Failed to decode clocks after subscribe:", err)
+						}
+						//This triggers only if the server returns data
+						for topic, pubMap := range clocks {
+							for pubKey, clock := range pubMap {
+								c.setClock(pubKey, topic, clock)
+							}
+						}
+					}
+
 				}
 				token.flowComplete()
 				c.freeID(m.MessageID)
@@ -386,16 +420,21 @@ func startOutgoingComms(conn net.Conn,
 
 // commsFns provide access to the client state (messageids, requesting disconnection and updating timing)
 type commsFns interface {
-	getToken(id uint16) tokenCompletor       // Retrieve the token for the specified messageid (if none then a dummy token must be returned)
-	freeID(id uint16)                        // Release the specified messageid (clearing out of any persistent store)
-	UpdateLastReceived()                     // Must be called whenever a packet is received
-	UpdateLastSent()                         // Must be called whenever a packet is successfully sent
-	getWriteTimeOut() time.Duration          // Return the writetimeout (or 0 if none)
-	persistOutbound(m packets.ControlPacket) // add the packet to the outbound store
-	persistInbound(m packets.ControlPacket)  // add the packet to the inbound store
-	pingRespReceived()                       // Called when a ping response is received
-	getTopicHashes() map[string][]byte       // PubSubChk - Get the topic hashes for the client (used for membership checks)
-	getPubKey() *PublicKey                   // PubSubChk - Get the public key for the client (used for membership checks)
+	getToken(id uint16) tokenCompletor                 // Retrieve the token for the specified messageid (if none then a dummy token must be returned)
+	freeID(id uint16)                                  // Release the specified messageid (clearing out of any persistent store)
+	UpdateLastReceived()                               // Must be called whenever a packet is received
+	UpdateLastSent()                                   // Must be called whenever a packet is successfully sent
+	getWriteTimeOut() time.Duration                    // Return the writetimeout (or 0 if none)
+	persistOutbound(m packets.ControlPacket)           // add the packet to the outbound store
+	persistInbound(m packets.ControlPacket)            // add the packet to the inbound store
+	pingRespReceived()                                 // Called when a ping response is received
+	membershipCheckRespReceived()                      // Called when a membership check response is received //PubSubChk
+	getRoots(string) map[uint16][]byte                 // PubSubChk - Get the topic roots for the client (used for membership checks)
+	getPubKey() *PublicKey                             // PubSubChk - Get the public key for the client (used for membership checks)
+	getAllPublishersMap() map[PublicKey]clocksVector   // PubSubChk - Get the publishers map (used for clock checking)
+	setClock(PublicKey, string, uint16)                // PubSubChk - Set the publishers map (used for clock checking)
+	isAsyncClocks() bool                               // PubSubChk - Check if async clocks is enabled
+	membershipCheck(map[string][]byte) map[string]bool // PubSubChk - Check if membership check is enabled
 }
 
 // startComms initiates goroutines that handles communications over the network connection

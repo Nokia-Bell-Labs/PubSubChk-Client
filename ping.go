@@ -80,9 +80,10 @@ func keepalive(c *client, conn io.Writer) {
 
 func membershipcheck(c *client, conn io.Writer) {
 	defer c.workers.Done()
-	log.Println("MembershipCheck started")
+	log.Println("MembershipCheck worker started")
 	DEBUG.Println(PNG, "membership check starting")
 	checkInterval := c.options.MembershipChkInterval
+	timeout := checkInterval * 4
 	//var reqSent time.Time
 
 	intervalTicker := time.NewTicker(checkInterval)
@@ -95,26 +96,24 @@ func membershipcheck(c *client, conn io.Writer) {
 			return
 		case <-intervalTicker.C:
 			log.Println("Checking membership")
-
-			if atomic.LoadInt32(&c.membershipcheckOutstanding) == 0 {
-				DEBUG.Println(PNG, "membership check sending")
-				ping := packets.NewControlPacket(packets.MembershipCheckreq).(*packets.MembershipCheckreqPacket)
-
-				// We don't want to wait behind large messages being sent, the `Write` call
-				// will block until it is able to send the packet.
-				atomic.StoreInt32(&c.membershipcheckOutstanding, 1)
-				if err := ping.Write(conn); err != nil {
-					ERROR.Println(PNG, err)
+			if time.Since(c.lastLookupSent.Load().(time.Time)) >= time.Duration(timeout) || time.Since(c.lastLookupReceived.Load().(time.Time)) >= time.Duration(timeout) {
+				if atomic.LoadInt32(&c.membershipcheckOutstanding) == 0 {
+					DEBUG.Println(PNG, "membership check sending")
+					ping := packets.NewControlPacket(packets.Pingreq).(*packets.PingreqPacket)
+					ping.Qos = 1 // Use Qos field to indicate membership check
+					atomic.StoreInt32(&c.membershipcheckOutstanding, 1)
+					if err := ping.Write(conn); err != nil {
+						ERROR.Println(PNG, err)
+					}
 				}
 				c.lastSent.Store(time.Now())
 			}
-
-			if atomic.LoadInt32(&c.membershipcheckOutstanding) > 0 { //&& time.Since(reqSent) >= c.options.PingTimeout {
-				log.Println("Still waiting for membership proof") //PubSubChk - comment when implementation is done
-				// CRITICAL.Println(PNG, "membership proof not received, disconnecting")
-				// c.internalConnLost(errors.New("membership proof not received, disconnecting")) // no harm in calling this if the connection is already down (or shutdown is in progress)
-				// return
-			}
+		}
+		if atomic.LoadInt32(&c.membershipcheckOutstanding) > 0 { //&& time.Since(reqSent) >= c.options.PingTimeout {
+			log.Println("Still waiting for membership proof") //PubSubChk - comment when implementation is done
+			// CRITICAL.Println(PNG, "membership proof not received, disconnecting")
+			// c.internalConnLost(errors.New("membership proof not received, disconnecting")) // no harm in calling this if the connection is already down (or shutdown is in progress)
+			return
 		}
 	}
 }
