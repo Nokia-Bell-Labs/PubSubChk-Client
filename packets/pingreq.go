@@ -77,5 +77,5 @@ func (pr *PingreqPacket) Unpack(b io.Reader) error {
 // Details returns a Details struct containing the Qos and
 // MessageID of this ControlPacket
 func (pr *PingreqPacket) Details() Details {
-	return Details{Qos: 0, MessageID: pr.MessageID}
+	return Details{Qos: pr.Qos, MessageID: pr.MessageID}
 }

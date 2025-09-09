@@ -29,9 +29,13 @@ type PingrespPacket struct {
 	FixedHeader
 
 	// ChkFlag    bool     //PubSubChk
-	MessageID  uint16            //PubSubChk
-	Signatures [][]byte          // //PubSubChk - List of aggregated signatures
-	Proofs     map[string][]byte //PubSubChk - List of membership proofs
+	MessageID  uint16                    //PubSubChk
+	Signatures map[string]MultiAckStruct // //PubSubChk - List of aggregated signatures
+	Proofs     map[string][]byte         //PubSubChk - List of membership proofs
+}
+type MultiAckStruct struct {
+	Clock     uint16
+	Signature []byte
 }
 
 func (pr *PingrespPacket) String() string {
@@ -42,14 +46,7 @@ func (pr *PingrespPacket) Write(w io.Writer) error {
 	//PubSubChk
 	var body bytes.Buffer
 	var err error
-	// //PubSubChk
-	// if pr.ChkFlag {
-	// 	body.WriteByte(boolToByte(pr.ChkFlag) << 1)
-	// 	body.Write(encodeUint16(pr.MessageID))
-	// 	for _, signature := range pr.Signatures {
-	// 		body.Write(encodeBytes(signature))
-	// 	}
-	// }
+
 	//I guess no need to unpack in the client?
 	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()
@@ -93,7 +90,24 @@ func (pr *PingrespPacket) Unpack(b io.Reader) error {
 		pr.Proofs = proofs
 		return nil
 	case 2:
-		//multiack
+		pr.MessageID, err = decodeUint16(b)
+		pr.Signatures = make(map[string]MultiAckStruct)
+		for read := 2; read != pr.RemainingLength; {
+			topic, err := decodeString(b)
+			if err != nil {
+				return err
+			}
+			clock, err := decodeUint16(b)
+			if err != nil {
+				return err
+			}
+			signature, err := decodeBytes(b)
+			if err != nil {
+				return err
+			}
+			pr.Signatures[topic] = MultiAckStruct{Clock: clock, Signature: signature}
+			read += 6 + len(topic) + len(signature)
+		}
 	default:
 		err = fmt.Errorf("Qos field error")
 		return err
@@ -104,5 +118,5 @@ func (pr *PingrespPacket) Unpack(b io.Reader) error {
 // Details returns a Details struct containing the Qos and
 // MessageID of this ControlPacket
 func (pr *PingrespPacket) Details() Details {
-	return Details{Qos: 0, MessageID: pr.MessageID}
+	return Details{Qos: pr.Qos, MessageID: pr.MessageID}
 }

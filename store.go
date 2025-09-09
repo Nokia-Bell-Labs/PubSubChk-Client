@@ -20,6 +20,7 @@ package mqtt
 
 import (
 	"fmt"
+	"log"
 	"strconv"
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
@@ -95,10 +96,12 @@ func persistOutbound(s Store, m packets.ControlPacket) {
 		}
 	case 2:
 		switch m.(type) {
-		case *packets.PublishPacket:
+		case *packets.PublishPacket, *packets.MultiAckreqPacket:
 			// Sending publish. store in obound
 			// until pubrel received
 			s.Put(outboundKeyFromMID(m.Details().MessageID), m)
+		case *packets.MultiAckrespPacket:
+			log.Println("Caught MultiAckrespPacket")
 		default:
 			ERROR.Println(STR, "Asked to persist an invalid message type")
 		}

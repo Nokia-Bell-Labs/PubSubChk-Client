@@ -133,7 +133,7 @@ func newToken(tType byte) tokenCompletor {
 	case packets.Disconnect:
 		return &DisconnectToken{baseToken: baseToken{complete: make(chan struct{})}}
 	case packets.MultiAckreq:
-		return &ChkMultiAckToken{baseToken: baseToken{complete: make(chan struct{})}}
+		return &MultiAckToken{baseToken: baseToken{complete: make(chan struct{})}}
 	}
 	return nil
 }
@@ -166,15 +166,17 @@ func (c *ConnectToken) SessionPresent() bool {
 // required to provide information about calls to Publish()
 type PublishToken struct {
 	baseToken
-	messageID uint16
+	messageID  uint16
+	clock      uint16 //PubSubChk
+	generation uint16 //PubSubChk generation refers to the public key version to use for multiack verification - it is returned by broker with puback
 }
 
-// ChkMultiToken is an extension of Token containing the extra fields
-// required to provide information about calls to ChkMultiAckRequest()
-type ChkMultiAckToken struct {
+// MultiAckToken is an extension of Token containing the extra fields
+// required to provide information about calls to MultiAckRequest()
+type MultiAckToken struct {
 	baseToken
-	messageID uint16
-	subs      []string
+	messageID  uint16
+	signatures map[string]packets.MultiAckStruct //PubSubChk map of topic to signature - assuming only one generation is checked per-request
 }
 
 // ChkLookupRequest is an extension of Token containing the extra fields
@@ -189,6 +191,9 @@ type ChkMembershipToken struct {
 // Publish packet when it was sent to the broker
 func (p *PublishToken) MessageID() uint16 {
 	return p.messageID
+}
+func (p *PublishToken) Clock() uint16 { //PubSubChk
+	return p.clock
 }
 
 // SubscribeToken is an extension of Token containing the extra fields

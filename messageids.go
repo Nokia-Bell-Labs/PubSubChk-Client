@@ -53,7 +53,7 @@ func (mids *messageIds) cleanUp() {
 			token.setError(fmt.Errorf("connection lost before Subscribe completed"))
 		case *UnsubscribeToken:
 			token.setError(fmt.Errorf("connection lost before Unsubscribe completed"))
-		case *ChkMultiAckToken:
+		case *MultiAckToken:
 			token.setError(fmt.Errorf("connection lost before MultiAck completed"))
 		case *ChkMembershipToken:
 			token.setError(fmt.Errorf("connection lost before Lookup completed"))

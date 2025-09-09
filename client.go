@@ -770,16 +770,23 @@ func (c *client) stopCommsWorkers() chan struct{} {
 	return doneChan
 }
 
-// ChkMultiAckRequest will publish a message with the specified topics.
+// MultiAckRequest will request a multiack for a topic and a clock number.
 // Returns a token to track delivery of the message to the broker
 func (c *client) MultiAckRequest(topics []string, clocks []uint16) Token {
-	token := newToken(packets.MultiAckreq).(*ChkMultiAckToken)
-	//DEBUG.Println(CLI, "enter ChkMultiAckRequest")
+	token := newToken(packets.MultiAckreq).(*MultiAckToken)
+	//DEBUG.Println(CLI, "enter MultiAckRequest")
 	log.Println("MultiAckCheck (CONTROLLARE)")
+	//check that the client is using CHK - else throw error
+	if c.options.SecretKey == nil {
+		token.setError(fmt.Errorf("Client is not using CHK - This message cannot be used"))
+		return token
+	}
+	//check if connected or reconnecting
 	if !c.IsConnected() {
 		token.setError(ErrNotConnected)
 		return token
 	}
+	//make new packet and set fields
 	req := packets.NewControlPacket(packets.MultiAckreq).(*packets.MultiAckreqPacket)
 	req.Topics = topics
 	req.Clocks = clocks
@@ -795,6 +802,8 @@ func (c *client) MultiAckRequest(topics []string, clocks []uint16) Token {
 		req.MessageID = mID
 		token.messageID = mID
 	}
+
+	persistOutbound(c.persist, req)
 
 	switch c.status.ConnectionStatus() {
 	case connecting:
@@ -835,7 +844,6 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 		token.flowComplete()
 		return token
 	}
-	//TODO PubSubChk: Set here the Chk options on the publish packet
 	pub := packets.NewControlPacket(packets.Publish).(*packets.PublishPacket)
 	pub.Qos = qos
 	pub.TopicName = topic
@@ -851,6 +859,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 		token.setError(fmt.Errorf("unknown payload type"))
 		return token
 	}
+	//TODO PubSubChk: Set here the Chk options on the publish packet (if anything missing)
 	if c.options.SecretKey != nil {
 		pub.PublicKey = c.options.PublicKey
 		c.lastClocks[topic] += 1
@@ -862,6 +871,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 			token.setError(fmt.Errorf("error signing the message"))
 			return token
 		}
+		token.clock = pub.Clock
 	}
 
 	if pub.Qos != 0 && pub.MessageID == 0 {

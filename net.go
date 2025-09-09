@@ -228,7 +228,16 @@ func startIncomingComms(conn io.Reader,
 					}
 				case 2:
 					// PubSubChk handle multi acks check
-					log.Println("Received multi ack response:", m)
+					log.Println("Startincomingcomms: multiackresp")
+					token := c.getToken(m.MessageID)
+					if t, ok := token.(*MultiAckToken); ok {
+						DEBUG.Println(NET, "startIncomingComms: received multiackreq token", t)
+						log.Println("Token has id", t.messageID)
+					}
+					token.(*MultiAckToken).signatures = m.Signatures
+					log.Println("I got signatures:", m.Signatures)
+					token.flowComplete()
+					c.freeID(m.MessageID)
 				}
 			// case *packets.MembershipCheckrespPacket:
 			// 	//put the packet on a channel as in case of a publish?

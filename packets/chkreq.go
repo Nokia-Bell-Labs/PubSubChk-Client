@@ -83,7 +83,7 @@ func (pr *MembershipCheckreqPacket) Unpack(b io.Reader) error {
 // Details returns a Details struct containing the Qos and
 // MessageID of this ControlPacket
 func (pr *MembershipCheckreqPacket) Details() Details {
-	return Details{Qos: 0, MessageID: pr.MessageID}
+	return Details{Qos: pr.Qos, MessageID: pr.MessageID}
 }
 
 //--------
@@ -94,17 +94,21 @@ func (pr *MultiAckreqPacket) String() string {
 }
 
 func (pr *MultiAckreqPacket) Write(w io.Writer) error {
-	//PubSubChk - Body is new in PINGREQ
+
 	var body bytes.Buffer
 	var err error
 
 	body.Write(encodeUint16(pr.MessageID))
-	for _, topic := range pr.Topics {
+	if len(pr.Topics) != len(pr.Clocks) {
+		err = fmt.Errorf("number of topics and clocks must be the same")
+	}
+
+	//check if len of topic and clocks is the same, then loop through in parallel
+	for i, topic := range pr.Topics {
 		body.Write(encodeString(topic))
+		body.Write(encodeUint16(pr.Clocks[i]))
 	}
-	for _, clock := range pr.Clocks {
-		body.Write(encodeUint16(clock))
-	}
+
 	pr.FixedHeader.RemainingLength = body.Len()
 	packet := pr.FixedHeader.pack()
 	packet.Write(body.Bytes()) //PubSubChk: Writes the body (which was not there in the original protocol)
@@ -135,5 +139,5 @@ func (pr *MultiAckreqPacket) Unpack(b io.Reader) error {
 // Details returns a Details struct containing the Qos and
 // MessageID of this ControlPacket
 func (pr *MultiAckreqPacket) Details() Details {
-	return Details{Qos: 0, MessageID: pr.MessageID}
+	return Details{Qos: pr.Qos, MessageID: pr.MessageID}
 }

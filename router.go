@@ -198,6 +198,7 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 						if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock, client.options.AsyncClocks) {
 							log.Printf("[%s] %d: %s\n", message.TopicName, message.Clock, string(message.Payload))
 							pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
+							log.Println("PubAck payload:", pubAckPayload)
 							signature := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
 							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
 						} else {
