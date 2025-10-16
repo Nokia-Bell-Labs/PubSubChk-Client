@@ -51,6 +51,7 @@ func (ca *ConnackPacket) Write(w io.Writer) error {
 // Unpack decodes the details of a ControlPacket after the fixed
 // header has been read
 func (ca *ConnackPacket) Unpack(b io.Reader) error {
+	// tracetest.Mark(mqtt.ConnackRcvd, mqtt.CID, 0)
 	flags, err := decodeByte(b)
 	if err != nil {
 		return err

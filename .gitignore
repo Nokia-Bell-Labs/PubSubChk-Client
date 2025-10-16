@@ -23,6 +23,9 @@ _testmain.go
 
 *.msg
 *.lok
+*.csv
+*.bin
+*.parquet
 
 samples/trivial
 samples/trivial2
@@ -42,3 +45,4 @@ cmd/simple/simple
 cmd/ssl/ssl
 cmd/stdinpub/stdinpub
 cmd/stdoutsub/stdoutsub
+cmd/subchk/*/

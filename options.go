@@ -123,6 +123,8 @@ type ClientOptions struct {
 	CustomOpenConnectionFn  OpenConnectionFunc
 	AutoAckDisabled         bool
 	AsyncClocks             bool
+	Benches                 bool // set to true to enable benchmark mode (logs some timestamps)
+
 }
 
 // NewClientOptions will create a new ClientClientOptions type with some
@@ -153,7 +155,7 @@ func NewClientOptions() *ClientOptions {
 		ProtocolVersion:         0,
 		protocolVersionExplicit: false,
 		KeepAlive:               30,
-		MembershipChkInterval:   3 * time.Second, // PubSubChk
+		MembershipChkInterval:   100 * time.Second, // PubSubChk
 		PingTimeout:             10 * time.Second,
 		ConnectTimeout:          30 * time.Second,
 		MaxReconnectInterval:    10 * time.Minute,
@@ -172,7 +174,8 @@ func NewClientOptions() *ClientOptions {
 		Dialer:                  &net.Dialer{Timeout: 30 * time.Second},
 		CustomOpenConnectionFn:  nil,
 		AutoAckDisabled:         false,
-		AsyncClocks:             false,
+		AsyncClocks:             false, //PubSubChk
+		Benches:                 false, //PubSubChk
 	}
 	return o
 }
@@ -256,6 +259,11 @@ func (o *ClientOptions) SetSecretKey(secretKey []byte) (*ClientOptions, error) {
 	// 	log.Println("PoP signature verified successfully")
 	// }
 	return o, nil
+}
+
+func (o *ClientOptions) SetBenches(benches bool) *ClientOptions {
+	o.Benches = benches
+	return o
 }
 
 // SetCredentialsProvider will set a method to be called by this client when

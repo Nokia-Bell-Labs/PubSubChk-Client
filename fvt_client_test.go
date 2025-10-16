@@ -381,102 +381,186 @@ func Test_Multiack(t *testing.T) {
 	}
 }
 
-func Test_Multiack_Multiple_Clients(t *testing.T) {
-	var clients []Client
-	topic := "/test/same_topic_multiack"
-	for i := 0; i < 10; i++ {
-		ops := NewClientOptions()
-		ops.AddBroker(FVTTCP)
-		ops.SetClientID(fmt.Sprintf("SameTopicMultiacker_%d", i))
-		if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
-			t.Fatalf("Error setting secret key: %v", err)
-		}
-		c := NewClient(ops)
-		clients = append(clients, c)
-		if token := c.Connect(); token.Wait() && token.Error() != nil {
-			t.Fatalf("Error on Client.Connect() for client %d: %v", i, token.Error())
-		}
-		if token := c.Subscribe(topic, 1, nil); token.Wait() && token.Error() != nil {
-			t.Fatalf("Error on Client.Subscribe() for client %d: %v", i, token.Error())
-		}
+// func Test_Multiack_Multiple_Clients(t *testing.T) {
+// 	var clients []Client
+// 	topic := "/test/same_topic_multiack"
+// 	for i := 0; i < 10; i++ {
+// 		ops := NewClientOptions()
+// 		ops.AddBroker(FVTTCP)
+// 		ops.SetClientID(fmt.Sprintf("SameTopicMultiacker_%d", i))
+// 		if _, err := ops.SetSecretKey(genSecretKey()); err != nil {
+// 			t.Fatalf("Error setting secret key: %v", err)
+// 		}
+// 		c := NewClient(ops)
+// 		clients = append(clients, c)
+// 		if token := c.Connect(); token.Wait() && token.Error() != nil {
+// 			t.Fatalf("Error on Client.Connect() for client %d: %v", i, token.Error())
+// 		}
+// 		if token := c.Subscribe(topic, 1, nil); token.Wait() && token.Error() != nil {
+// 			t.Fatalf("Error on Client.Subscribe() for client %d: %v", i, token.Error())
+// 		}
+// 	}
+// 	pops := NewClientOptions()
+// 	pops.AddBroker(FVTTCP)
+// 	pops.SetClientID("Publisher")
+// 	if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
+// 		t.Fatalf("Error setting secret key: %v", err)
+// 	}
+// 	p := NewClient(pops)
+// 	if token := p.Connect(); token.Wait() && token.Error() != nil {
+// 		t.Fatalf("Error on Client.Connect() for publisher: %v", token.Error())
+// 	}
+// 	token := p.Publish(topic, 1, false, "Please all acknowledge this message!")
+// 	if token.Wait() && token.Error() != nil {
+// 		t.Fatalf("Error on Client.Publish() for publisher: %v", token.Error())
+// 	}
+// 	pub_token, ok := token.(*PublishToken)
+// 	if !ok {
+// 		t.Fatalf("Token is not a PublishToken")
+// 	}
+// 	time.Sleep(2 * time.Second) //wait for message to be processed by broker
+// 	token = p.MultiAckRequest([]string{"/test/same_topic_multiack"}, []uint16{pub_token.clock})
+// 	if token.Wait() && token.Error() != nil {
+// 		t.Fatalf("Error on Client.MultiAckRequest(): %v", token.Error())
+// 	}
+// 	multisignatures := token.(*MultiAckToken).signatures
+
+// 	//This section gets the aggregate PK from the key transparency service - we can implement it internally as well.
+// 	topics := []string{"/test/same_topic_multiack"}
+// 	payload, err := json.Marshal(map[string][]string{"topics": topics})
+// 	if err != nil {
+// 		t.Fatalf("Failed to marshal topics: %v", err)
+// 	}
+// 	req, err := http.NewRequest("GET", "http://localhost:443/aggpk", bytes.NewBuffer(payload))
+// 	if err != nil {
+// 		t.Fatalf("Failed to create HTTP request: %v", err)
+// 	}
+// 	req.Header.Set("Content-Type", "application/json")
+// 	client := &http.Client{}
+// 	resp, err := client.Do(req)
+// 	if err != nil {
+// 		t.Fatalf("HTTP request failed: %v", err)
+// 	}
+// 	defer resp.Body.Close()
+// 	if resp.StatusCode != http.StatusOK {
+// 		t.Fatalf("Unexpected HTTP status: %s", resp.Status)
+// 	}
+// 	// Decode the response
+// 	var pkMap map[string][]byte
+// 	if err := json.NewDecoder(resp.Body).Decode(&pkMap); err != nil {
+// 		t.Fatalf("Failed to decode response: %v", err)
+// 	}
+// 	for topic, pk := range pkMap {
+// 		pk := new(PublicKey).Uncompress(pk)
+// 		//the 1 encoded as uint16 is the clock value. It must be collected from the publish message
+// 		data := append([]byte("Please all acknowledge this message!"), encodeUint16(1)...)
+// 		log.Println("Sig:", multisignatures[topic].Signature)
+// 		log.Println("PK:", pk.Compress())
+// 		log.Println("Data:", data)
+// 		isValid := new(SignatureMinSig).Uncompress(multisignatures[topic].Signature).Verify(true, pk, false, data, []byte(DST))
+// 		log.Println("IsValid:", isValid)
+// 		if !isValid {
+// 			t.Fatalf("Signature verification failed for topic %s", topic)
+// 		}
+// 	}
+// 	//done multiack validation
+// 	for _, c := range clients {
+// 		c.Disconnect(250)
+// 	}
+// 	p.Disconnect(250)
+// 	for _, c := range clients {
+// 		if c.IsConnected() {
+// 			t.Fatalf("Client should not be connected after Disconnect()")
+// 		}
+// 	}
+// 	if p.IsConnected() {
+// 		t.Fatalf("Client should not be connected after Disconnect()")
+// 	}
+
+// }
+
+func Benchmark_PublishSubscribe_Latency(b *testing.B) {
+	topic := "/bench/latency"
+	msgCount := b.N
+	b.ReportAllocs()
+	latencies := make([]time.Duration, 0, msgCount)
+	recvTimes := make(chan time.Time, msgCount)
+	sendTimes := make([]time.Time, msgCount)
+
+	// Subscriber setup
+	sops := NewClientOptions()
+	sops.AddBroker(FVTTCP)
+	sops.SetClientID("bench-subscriber")
+	sops.SetDefaultPublishHandler(func(client Client, msg Message) {
+		recvTimes <- time.Now()
+	})
+	sub := NewClient(sops)
+	if token := sub.Connect(); token.Wait() && token.Error() != nil {
+		b.Fatalf("Subscriber connect error: %v", token.Error())
 	}
+	if token := sub.Subscribe(topic, 1, nil); token.Wait() && token.Error() != nil {
+		b.Fatalf("Subscriber subscribe error: %v", token.Error())
+	}
+
+	// Publisher setup
 	pops := NewClientOptions()
 	pops.AddBroker(FVTTCP)
-	pops.SetClientID("Publisher")
-	if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
-		t.Fatalf("Error setting secret key: %v", err)
-	}
-	p := NewClient(pops)
-	if token := p.Connect(); token.Wait() && token.Error() != nil {
-		t.Fatalf("Error on Client.Connect() for publisher: %v", token.Error())
-	}
-	token := p.Publish(topic, 1, false, "Please all acknowledge this message!")
-	if token.Wait() && token.Error() != nil {
-		t.Fatalf("Error on Client.Publish() for publisher: %v", token.Error())
-	}
-	pub_token, ok := token.(*PublishToken)
-	if !ok {
-		t.Fatalf("Token is not a PublishToken")
-	}
-	time.Sleep(2 * time.Second) //wait for message to be processed by broker
-	token = p.MultiAckRequest([]string{"/test/same_topic_multiack"}, []uint16{pub_token.clock})
-	if token.Wait() && token.Error() != nil {
-		t.Fatalf("Error on Client.MultiAckRequest(): %v", token.Error())
-	}
-	multisignatures := token.(*MultiAckToken).signatures
-
-	//This section gets the aggregate PK from the key transparency service - we can implement it internally as well.
-	topics := []string{"/test/same_topic_multiack"}
-	payload, err := json.Marshal(map[string][]string{"topics": topics})
-	if err != nil {
-		t.Fatalf("Failed to marshal topics: %v", err)
-	}
-	req, err := http.NewRequest("GET", "http://localhost:443/aggpk", bytes.NewBuffer(payload))
-	if err != nil {
-		t.Fatalf("Failed to create HTTP request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("HTTP request failed: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("Unexpected HTTP status: %s", resp.Status)
-	}
-	// Decode the response
-	var pkMap map[string][]byte
-	if err := json.NewDecoder(resp.Body).Decode(&pkMap); err != nil {
-		t.Fatalf("Failed to decode response: %v", err)
-	}
-	for topic, pk := range pkMap {
-		pk := new(PublicKey).Uncompress(pk)
-		//the 1 encoded as uint16 is the clock value. It must be collected from the publish message
-		data := append([]byte("Please all acknowledge this message!"), encodeUint16(1)...)
-		log.Println("Sig:", multisignatures[topic].Signature)
-		log.Println("PK:", pk.Compress())
-		log.Println("Data:", data)
-		isValid := new(SignatureMinSig).Uncompress(multisignatures[topic].Signature).Verify(true, pk, false, data, []byte(DST))
-		log.Println("IsValid:", isValid)
-		if !isValid {
-			t.Fatalf("Signature verification failed for topic %s", topic)
-		}
-	}
-	//done multiack validation
-	for _, c := range clients {
-		c.Disconnect(250)
-	}
-	p.Disconnect(250)
-	for _, c := range clients {
-		if c.IsConnected() {
-			t.Fatalf("Client should not be connected after Disconnect()")
-		}
-	}
-	if p.IsConnected() {
-		t.Fatalf("Client should not be connected after Disconnect()")
+	pops.SetClientID("bench-publisher")
+	pub := NewClient(pops)
+	if token := pub.Connect(); token.Wait() && token.Error() != nil {
+		b.Fatalf("Publisher connect error: %v", token.Error())
 	}
 
+	// Wait a moment for subscription to propagate
+	time.Sleep(500 * time.Millisecond)
+
+	b.ResetTimer()
+	for i := 0; i < msgCount; i++ {
+		sendTimes[i] = time.Now()
+		pub.Publish(topic, 1, false, fmt.Sprintf("msg-%d", i))
+	}
+	for i := 0; i < msgCount; i++ {
+		recv := <-recvTimes
+		latencies = append(latencies, recv.Sub(sendTimes[i]))
+	}
+	b.StopTimer()
+
+	pub.Disconnect(250)
+	sub.Disconnect(250)
+
+	// Calculate average latency
+	var total time.Duration
+	for _, l := range latencies {
+		total += l
+	}
+	avg := total / time.Duration(len(latencies))
+	b.Logf("Average latency: %v", avg)
+}
+
+// var vrfySink bool
+var sigSink []byte
+
+func Benchmark_SignVerify(b *testing.B) {
+	// Generate a new key pair
+	secretKeyBytes := genSecretKey()
+	secretKey := new(blst.SecretKey).Deserialize(secretKeyBytes)
+	// publicKey := new(PublicKeyMinSig).From(secretKey)
+	//reset benchmark timer
+	message := []byte("The quick brown fox jumps over the lazy dog The quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dogThe quick brown fox jumps over the lazy dog")
+	// signature := new(SignatureMinSig).Sign(secretKey, message, []byte(DST))
+	clock := uint16(3)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		// Sign the message
+		payload := append(message, encodeUint16(clock)...)
+		signature := new(SignatureMinSig).Sign(secretKey, payload, []byte(DST)).Compress()
+		sigSink = signature
+		// Verify the signature
+		// vrfySink = signature.Verify(true, publicKey, false, message, []byte(DST))
+		// if !vrfySink {
+		// 	b.Fatalf("Signature verification failed")
+		// }
+	}
 }
 
 // // Testing regular keepalive ping

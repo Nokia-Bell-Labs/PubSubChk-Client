@@ -37,6 +37,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
+	"github.com/eclipse/paho.mqtt.golang/tracetest"
 )
 
 // Client is the interface definition for a Client as used by this
@@ -124,6 +125,50 @@ type Client interface {
 	OptionsReader() ClientOptionsReader
 }
 
+const (
+	ConnectStarted                      uint32 = 1  //ok
+	ConnackRcvd                         uint32 = 3  //not used
+	ConnectDone                         uint32 = 2  //ok
+	PublishStarted                      uint32 = 4  //ok; msgid from token in arg
+	PublishSent                         uint32 = 5  //ok
+	PublishDone                         uint32 = 6  //ok
+	SubscribeStarted                    uint32 = 7  //ok
+	SubscribeDone                       uint32 = 8  //ok
+	PublishRecvStarted                  uint32 = 9  //ok
+	PublishClockChkStarted              uint32 = 10 //ok until here it's basically a trip through channels
+	PublishClockChkDone                 uint32 = 11 //ok
+	PublishSigValidationStarted         uint32 = 12 //ok
+	PublishSigValidationDone            uint32 = 13 //ok
+	PubAckSigGenStarted                 uint32 = 14 //ok
+	PubAckSigGenDone                    uint32 = 15 //ok
+	PubAckSent                          uint32 = 16 //ok
+	PublishRecvDone                     uint32 = 17
+	LookupStarted                       uint32 = 18
+	LookupReceivedFromBroker            uint32 = 19
+	LookupRootRequestStarted            uint32 = 20
+	LookupRootRequestReceived           uint32 = 21
+	LookupProofValidationStarted        uint32 = 22
+	LookupProofValidationDone           uint32 = 23
+	LookupDone                          uint32 = 24
+	MultiAckStarted                     uint32 = 25
+	MultiAckReceivedFromBroker          uint32 = 26
+	MultiAckPubkeyRequestStarted        uint32 = 27
+	MultiAckPubkeyRequestReceived       uint32 = 28
+	MultiAckValidationStarted           uint32 = 29
+	MultiAckValidationDone              uint32 = 30
+	MultiAckDone                        uint32 = 31
+	PingReqStarted                      uint32 = 32
+	PingReqDone                         uint32 = 33
+	PublishChkMetadataGenerationStarted uint32 = 34 //ok
+	PublishChkMetadataGenerationDone    uint32 = 35 //ok
+	PublishPubackReceived               uint32 = 36 //ok; nothing else to do after
+	SubscribeSent                       uint32 = 37 //ok
+	SubscribeReceived                   uint32 = 38 //ok; the time between sent and received is basically network overhead
+	SubscribeFetchMetadataStarted       uint32 = 39 //ok
+	SubscribeFetchMetadataDone          uint32 = 40 //ok
+	PublishRecvChkMetadataStarted       uint32 = 41 //ok, until here it's basically a trip through channels + some payload parsing
+)
+
 // client implements the Client interface
 // clients are safe for concurrent use by multiple
 // goroutines
@@ -169,7 +214,6 @@ type client struct {
 func NewClient(o *ClientOptions) Client {
 	c := &client{}
 	c.options = *o
-
 	if c.options.Store == nil {
 		c.options.Store = NewMemoryStore()
 	}
@@ -193,6 +237,9 @@ func NewClient(o *ClientOptions) Client {
 	c.unackedClocks = make(map[string][]uint16)
 	c.publishersMap = make(map[PublicKey]clocksVector)
 	c.topicRoots = make(map[string]map[uint16][]byte)
+	if c.options.Benches {
+		log.Println("Benchmarking mode")
+	}
 	return c
 }
 
@@ -250,7 +297,7 @@ var ErrNotConnected = errors.New("not Connected")
 func (c *client) Connect() Token {
 	t := newToken(packets.Connect).(*ConnectToken)
 	DEBUG.Println(CLI, "Connect()")
-
+	tracetest.Mark(time.Now().UnixNano(), ConnectStarted, c.options.ClientID, 0)
 	connectionUp, err := c.status.Connecting()
 	if err != nil {
 		if err == errAlreadyConnectedOrReconnecting && c.options.AutoReconnect {
@@ -421,6 +468,7 @@ func (c *client) attemptConnection() (net.Conn, byte, bool, error) {
 		// Now we perform the MQTT connection handshake
 		rc, sessionPresent, err = connectMQTT(conn, cm, protocolVersion)
 		if rc == packets.Accepted {
+			tracetest.Mark(time.Now().UnixNano(), ConnectDone, c.options.ClientID, 0)
 			if err := conn.SetDeadline(time.Time{}); err != nil {
 				ERROR.Println(CLI, "reset deadline following handshake ", err)
 			}
@@ -834,6 +882,11 @@ func (c *client) MultiAckRequest(topics []string, clocks []uint16) Token {
 // Returns a token to track delivery of the message to the broker
 func (c *client) Publish(topic string, qos byte, retained bool, payload interface{}) Token {
 	token := newToken(packets.Publish).(*PublishToken)
+	var mID uint16
+	if qos != 0 {
+		mID = c.getID(token)
+	}
+	tracetest.Mark(time.Now().UnixNano(), PublishStarted, c.options.ClientID, uint64(mID))
 	DEBUG.Println(CLI, "enter Publish")
 	switch {
 	case !c.IsConnected():
@@ -861,6 +914,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 	}
 	//TODO PubSubChk: Set here the Chk options on the publish packet (if anything missing)
 	if c.options.SecretKey != nil {
+		tracetest.Mark(time.Now().UnixNano(), PublishChkMetadataGenerationStarted, c.options.ClientID, uint64(mID))
 		pub.PublicKey = c.options.PublicKey
 		c.lastClocks[topic] += 1
 		pub.Clock = c.lastClocks[topic]
@@ -872,10 +926,11 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 			return token
 		}
 		token.clock = pub.Clock
+		tracetest.Mark(time.Now().UnixNano(), PublishChkMetadataGenerationDone, c.options.ClientID, uint64(mID))
 	}
 
 	if pub.Qos != 0 && pub.MessageID == 0 {
-		mID := c.getID(token)
+		// mID := c.getID(token)
 		if mID == 0 {
 			token.setError(fmt.Errorf("no message IDs available"))
 			return token
@@ -903,6 +958,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 
 		select {
 		case c.obound <- &PacketAndToken{p: pub, t: token}:
+			tracetest.Mark(time.Now().UnixNano(), PublishSent, c.options.ClientID, uint64(token.messageID))
 		case <-t.C:
 			token.setError(errors.New("publish was broken by timeout"))
 		}
@@ -920,6 +976,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 func (c *client) Subscribe(topic string, qos byte, callback MessageHandler) Token {
 	//TODO PubSubChk: Force QoS to 1?
 	token := newToken(packets.Subscribe).(*SubscribeToken)
+	tracetest.Mark(time.Now().UnixNano(), SubscribeStarted, c.options.ClientID, uint64(token.messageID))
 	DEBUG.Println(CLI, "enter Subscribe")
 	if !c.IsConnected() {
 		token.setError(ErrNotConnected)
@@ -1012,6 +1069,7 @@ func (c *client) Subscribe(topic string, qos byte, callback MessageHandler) Toke
 func (c *client) SubscribeMultiple(filters map[string]byte, callback MessageHandler) Token {
 	var err error
 	token := newToken(packets.Subscribe).(*SubscribeToken)
+	tracetest.Mark(time.Now().UnixNano(), SubscribeStarted, c.options.ClientID, uint64(token.messageID))
 	DEBUG.Println(CLI, "enter SubscribeMultiple")
 	if !c.IsConnected() {
 		token.setError(ErrNotConnected)
@@ -1070,6 +1128,7 @@ func (c *client) SubscribeMultiple(filters map[string]byte, callback MessageHand
 		}
 		select {
 		case c.oboundP <- &PacketAndToken{p: sub, t: token}:
+			tracetest.Mark(time.Now().UnixNano(), SubscribeSent, c.options.ClientID, uint64(token.messageID))
 		case <-time.After(subscribeWaitTimeout):
 			token.setError(errors.New("subscribe was broken by timeout"))
 		}
@@ -1366,4 +1425,7 @@ func (c *client) setClock(pk PublicKey, topic string, clock uint16) { //PubSubCh
 }
 func (c *client) isAsyncClocks() bool { //PubSubChk
 	return c.options.AsyncClocks
+}
+func (c *client) getClientID() string { //PubSubChk
+	return c.options.ClientID
 }

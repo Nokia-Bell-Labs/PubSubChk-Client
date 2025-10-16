@@ -26,8 +26,10 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
+	"github.com/eclipse/paho.mqtt.golang/tracetest"
 )
 
 // route is a type which associates MQTT Topic strings with a
@@ -181,6 +183,7 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 			r.RLock()
 			var m Message
 			if client.options.SecretKey != nil {
+				tracetest.Mark(time.Now().UnixNano(), PublishRecvChkMetadataStarted, client.options.ClientID, uint64(message.MessageID))
 				if len(message.Payload) > 100 {
 					message.Clock = uint16(message.Payload[0])<<8 | uint16(message.Payload[1])
 					ptr := 2
@@ -192,14 +195,19 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 					ptr += 2
 					message.Signature = message.Payload[ptr : ptr+len]
 					message.Payload = message.Payload[ptr+len:]
-
+					tracetest.Mark(time.Now().UnixNano(), PublishSigValidationStarted, client.options.ClientID, uint64(message.MessageID))
 					data := append(append(message.Payload, message.PublicKey...), encodeUint16(message.Clock)...)
 					if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, data, []byte(DST)) {
+						tracetest.Mark(time.Now().UnixNano(), PublishSigValidationDone, client.options.ClientID, uint64(message.MessageID))
+						tracetest.Mark(time.Now().UnixNano(), PublishClockChkStarted, client.options.ClientID, uint64(message.MessageID))
 						if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock, client.options.AsyncClocks) {
-							log.Printf("[%s] %d: %s\n", message.TopicName, message.Clock, string(message.Payload))
+							tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
+							// log.Printf("[%s] %d: %s\n", message.TopicName, message.Clock, string(message.Payload))
+							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(message.MessageID))
 							pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
-							log.Println("PubAck payload:", pubAckPayload)
+							// log.Println("PubAck payload:", pubAckPayload)
 							signature := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
+							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
 							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
 						} else {
 							log.Println("WARNING: Inconsistent clocks! ACK not sent")
@@ -209,7 +217,6 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 						log.Println("WARNING: Signature verification failed! ACK not sent")
 						m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
 					}
-					//TODO add signature check
 					//TODO change into this https://pkg.go.dev/bytes#example-Buffer-Reader + put somewhere else
 				} else {
 					DEBUG.Println(ROU, "matchAndDispatch received CHK message with invalid payload")
@@ -229,6 +236,7 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 							hd(client, m)
 							if !client.options.AutoAckDisabled {
 								m.Ack()
+								tracetest.Mark(time.Now().UnixNano(), PubAckSent, client.options.ClientID, uint64(m.MessageID()))
 							}
 							wg.Done()
 						}()
@@ -245,8 +253,8 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 						go func() {
 							r.defaultHandler(client, m)
 							if !client.options.AutoAckDisabled {
-								log.Println("ACK")
 								m.Ack()
+								tracetest.Mark(time.Now().UnixNano(), PubAckSent, client.options.ClientID, uint64(m.MessageID()))
 							}
 							wg.Done()
 						}()
@@ -260,6 +268,7 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 				handler(client, m)
 				if !client.options.AutoAckDisabled {
 					m.Ack()
+					tracetest.Mark(time.Now().UnixNano(), PubAckSent, client.options.ClientID, uint64(m.MessageID()))
 				}
 			}
 			// DEBUG.Println(ROU, "matchAndDispatch handled message")
@@ -350,7 +359,7 @@ func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte,
 			//return true
 		} else {
 			if localTopicClock == clock-1 { //old publisher, old topic, clock is correct
-				log.Println("Old publisher, aligned clock is fine")
+				// log.Println("Old publisher, aligned clock is fine")
 				localTopicClock = clock //update clock for this topic
 				//return true
 			} else {
@@ -358,11 +367,11 @@ func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte,
 				return false //old publisher, old topic, clock is incorrect
 			}
 		}
-		log.Println("Updating local clock for topic", topic, "to", localTopicClock)
+		// log.Println("Updating local clock for topic", topic, "to", localTopicClock)
 		localClocks[topic] = localTopicClock
 	}
-	log.Println("Updating local clocks to: ", localClocks)
+	// log.Println("Updating local clocks to: ", localClocks)
 	publishersMap[pk] = localClocks
-	log.Println("Updating publisher map to: ", publishersMap[pk])
+	// log.Println("Updating publisher map to: ", publishersMap[pk])
 	return true
 }

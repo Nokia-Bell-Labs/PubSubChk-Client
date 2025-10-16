@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
+	"github.com/eclipse/paho.mqtt.golang/tracetest"
 )
 
 const closedNetConnErrorText = "use of closed network connection" // error string for closed conn (https://golang.org/src/net/error_test.go)
@@ -251,6 +252,7 @@ func startIncomingComms(conn io.Reader,
 
 			case *packets.SubackPacket:
 				DEBUG.Println(NET, "startIncomingComms: received suback, id:", m.MessageID)
+				tracetest.Mark(time.Now().UnixNano(), SubscribeReceived, c.getClientID(), uint64(m.MessageID))
 				token := c.getToken(m.MessageID)
 
 				if t, ok := token.(*SubscribeToken); ok {
@@ -259,6 +261,7 @@ func startIncomingComms(conn io.Reader,
 						t.subResult[t.subs[i]] = qos
 					}
 					if !c.isAsyncClocks() && c.getPubKey() != nil { //PubSubChk
+						tracetest.Mark(time.Now().UnixNano(), SubscribeFetchMetadataStarted, c.getClientID(), uint64(m.MessageID))
 						log.Println("Downloading clocks for new topic(s):", t.subs)
 						joined := strings.Join(t.subs, "&")
 						b64 := base64.StdEncoding.EncodeToString([]byte(joined))
@@ -282,22 +285,27 @@ func startIncomingComms(conn io.Reader,
 								c.setClock(pubKey, topic, clock)
 							}
 						}
+						tracetest.Mark(time.Now().UnixNano(), SubscribeFetchMetadataDone, c.getClientID(), uint64(m.MessageID))
 					}
-
 				}
 				token.flowComplete()
 				c.freeID(m.MessageID)
+				tracetest.Mark(time.Now().UnixNano(), SubscribeDone, c.getClientID(), uint64(m.MessageID))
 			case *packets.UnsubackPacket:
 				DEBUG.Println(NET, "startIncomingComms: received unsuback, id:", m.MessageID)
 				c.getToken(m.MessageID).flowComplete()
 				c.freeID(m.MessageID)
 			case *packets.PublishPacket:
 				DEBUG.Println(NET, "startIncomingComms: received publish, msgId:", m.MessageID)
+				tracetest.Mark(time.Now().UnixNano(), PublishRecvStarted, c.getClientID(), uint64(m.MessageID))
 				output <- incomingComms{incomingPub: m}
 			case *packets.PubackPacket:
+				tracetest.Mark(time.Now().UnixNano(), PublishPubackReceived, c.getClientID(), uint64(m.MessageID))
 				DEBUG.Println(NET, "startIncomingComms: received puback, id:", m.MessageID)
+				// time.Sleep(1 * time.Second)
 				c.getToken(m.MessageID).flowComplete()
 				c.freeID(m.MessageID)
+				tracetest.Mark(time.Now().UnixNano(), PublishDone, c.getClientID(), uint64(m.MessageID))
 			case *packets.PubrecPacket:
 				DEBUG.Println(NET, "startIncomingComms: received pubrec, id:", m.MessageID)
 				prel := packets.NewControlPacket(packets.Pubrel).(*packets.PubrelPacket)
@@ -444,6 +452,7 @@ type commsFns interface {
 	setClock(PublicKey, string, uint16)                // PubSubChk - Set the publishers map (used for clock checking)
 	isAsyncClocks() bool                               // PubSubChk - Check if async clocks is enabled
 	membershipCheck(map[string][]byte) map[string]bool // PubSubChk - Check if membership check is enabled
+	getClientID() string                               // PubSubChk - Get the client ID (for tracing)
 }
 
 // startComms initiates goroutines that handles communications over the network connection
@@ -559,7 +568,7 @@ func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.Pub
 			pa := packets.NewControlPacket(packets.Puback).(*packets.PubackPacket)
 			pa.MessageID = packet.MessageID
 			pa.Signature = sig
-			log.Println("Chk Publish, will do ack", pa)
+			// log.Println("Chk Publish, will do ack", pa)
 			//PubSubChk TODO implement signature on PubAck
 			DEBUG.Println(NET, "putting puback msg on obound")
 			persistOutbound(persist, pa)
