@@ -125,7 +125,7 @@ func main() {
 	var wg sync.WaitGroup
 	for i := 0; i < *publishers; i++ {
 		log.Println("spawning publisher", i)
-		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetBenches(true).SetOrderMatters(true)
+		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetBenches(true)
 		opts.SetDefaultPublishHandler(f)
 		opts.SetPingTimeout(1 * time.Second)
 		if *chk {

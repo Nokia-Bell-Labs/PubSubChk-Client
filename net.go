@@ -558,6 +558,12 @@ func ackFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.Publis
 	}
 }
 func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket, sig []byte) func() {
+	if packet == nil || oboundP == nil || persist == nil {
+		return func() {
+			log.Println("AckChkFunc: nil args; not sending ack")
+		}
+	}
+
 	return func() {
 		switch packet.Qos {
 		case 1:

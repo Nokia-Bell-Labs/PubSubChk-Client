@@ -211,7 +211,13 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
 						} else {
 							log.Println("WARNING: Inconsistent clocks! ACK not sent")
-							m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
+							tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
+							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(message.MessageID))
+							pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
+							signature := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
+							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
+							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
+							//m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
 						}
 					} else {
 						log.Println("WARNING: Signature verification failed! ACK not sent")
