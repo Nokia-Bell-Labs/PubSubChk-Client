@@ -308,7 +308,7 @@ func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte,
 		//if async mode pull now all clocks
 		if asyncClocks {
 			log.Println("Downloading clocks for new publisher")
-			resp, err := http.Get("http://localhost:443/clocks?pubkey=" + base64.StdEncoding.EncodeToString(compPublicKey))
+			resp, err := http.Get("http://localhost:8443/clocks?pubkey=" + base64.StdEncoding.EncodeToString(compPublicKey))
 			if err != nil {
 				log.Println("Failed to fetch clocks from localhost:", err)
 				log.Println("INFO: server error is treated as new publisher") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found

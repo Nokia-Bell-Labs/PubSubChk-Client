@@ -17,14 +17,14 @@ import itertools
 def testbench():
     message_counts = [1000, 10000, 100000, 1000000]
     # message_counts = [1000000]
-    # chk_values = ["true", "false"]
-    chk_values = ["false"]
+    chk_values = ["true", "false"]
+    #chk_values = ["false"]
     results = []
-    experiment_name = "gc_tuning/gc_manual"
+    experiment_name = "new_tests"
     if not os.path.exists("cmd/subchk/"+experiment_name):
         os.makedirs("cmd/subchk/"+experiment_name)
-    for message_count, chk, rate in itertools.product(message_counts, chk_values, [10, 50, 150, 250, 625, 1250, 2500]):
-        cmd = ["go", "run", "--tags=trace", ".\\cmd\\subchk\\main.go",
+    for message_count, chk, rate in itertools.product(message_counts, chk_values, [10, 50, 100, 500, 1000, 5000, 10000]):
+        cmd = ["go", "run", "--tags=trace", "./cmd/subchk/main.go",
         "-qos", "1",
         "-publishers", "1",
         "-subscribers", "1",

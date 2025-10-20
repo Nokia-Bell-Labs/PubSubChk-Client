@@ -28,6 +28,7 @@ def load(path):
     print("Loading CSV", path)
     # CSV path is the source of truth here
     df = read_csv_fast(path)
+    print("OK", df)
 
     # Try to persist a parquet sidecar for next runs
     try:
@@ -41,7 +42,6 @@ def load(path):
             except Exception:
                 # last resort: uncompressed parquet
                 df.to_parquet(parquet_path, index=False)
-
     return df
 
 
@@ -116,7 +116,7 @@ def get_throughputs(filtered, timeframe, sort_by_ts=False):
 
         # Cut first 100 PublishFired
         reason_np = df["reason"].to_numpy()
-        pub_start_idx = np.flatnonzero(reason_np == "PublishStarted")
+        pub_start_idx = np.flatnonzero(reason_np == "PublishFired")
         if pub_start_idx.size < 101:
             return batch_size, None  # not enough warmup events
         cut_start_idx = int(pub_start_idx[100])
@@ -143,9 +143,9 @@ def get_throughputs(filtered, timeframe, sort_by_ts=False):
         actual_count  = (df["reason"] == "PublishStarted").sum()
         received_count = (df["reason"] == "PubAckSent").sum()
         dropped_count  = (df["reason"] == "PublishDropped").sum()
-        offered = actual_count / actual_s #change this back to sent_count to include drops
+        offered = sent_count / actual_s #change this back to sent_count to include drops
         achieved = received_count / actual_s
-        print(f"Rate{batch_size}: sent {sent_count}, actual {actual_count}, received {received_count}, dropped {dropped_count}")
+        #print(f"Rate{batch_size}: sent {sent_count}, actual {actual_count}, received {received_count}, dropped {dropped_count}")
         return batch_size, (offered, achieved)
 
     
@@ -389,6 +389,7 @@ def plot_latency_samples_2(latency_list, s, title, *, window=1000, q=95, max_poi
         ax.legend(loc='upper left')
 
     fig.suptitle(title)
+    plt.savefig(f"{title}-10000.pdf", format="pdf", bbox_inches="tight")
 
 
 
@@ -561,21 +562,26 @@ def  plot_offered_achieved_throughput(processed_throughputs, title):
     for i, (size, throughputs) in enumerate(processed_throughputs.items()):
         offered = []
         achieved = []
+        theoretical = []
         for key in sorted(throughputs, key=lambda x: int(x)):  # sort by batch size
             o, a = throughputs[key]
             # print("====== Plot "+title+"=======")
-            print(f"Size {size}, Batch {key}: Offered: {o}, Achieved: {a}")
-            offered += [key] # change this back to o to plot offered vs achieved
+            print(f"Size {size}, Theoretical {key}: Offered: {o}, Achieved: {a}")
+            offered += [o] # change this back to o to plot offered vs achieved
             achieved += [a]
-        print(offered, achieved)
+            theoretical += [int(key)]
+        ax.plot(theoretical, theoretical, color='grey', marker='.', linestyle='--')
         ax.plot(offered, achieved, label=f"{size} bytes", color=[np.random.rand(), np.random.rand(), np.random.rand()], marker='o', linestyle='--', zorder = -i)
-        # ax.set_xticks(offered)
-        # ax.set_yticks(achieved)
-        ax.grid()
+        ax.set_xticks(theoretical)
+        ax.set_yticks(theoretical)
         ax.set_xlabel("Offered Throughput (msg/s)")
         ax.set_ylabel("Achieved Throughput (msg/s)")
         ax.set_title(title)
+    ax.set_yscale('log', base=10)
+    ax.set_xscale('log', base=10)
+    ax.grid()
     ax.legend()
+    plt.savefig(f"offered_achieved_{title}.pdf", format="pdf", bbox_inches="tight")
     return
 
 
@@ -695,8 +701,8 @@ def gc_latency_comparisons(msg_size):
 def chk_latency_timeseries():
     # Find all subfolders in latency_comparisons
     rows = []
-    for file in glob.glob(os.path.join("latency_comparisons", "*")+".csv"):
-        filename = file.split("\\")[-1].split(".")[0]
+    for file in glob.glob(os.path.join("new_tests", "*")+".csv"):
+        filename = file.split("/")[-1].split(".")[0]
         properties = filename.split("_")[2:] if "trace_chk" in filename else filename.split("_")[1:]
         if len(properties) < 5:
             continue  # skip files not matching expected pattern
@@ -715,25 +721,26 @@ def chk_latency_timeseries():
     throughputs = {}
     metrics = {}
     for chk in [True, False]:
-        for size in files['msg_size'].unique():
+        for size in sorted(files['msg_size'].unique()):
             filtered = files[(files["msg_size"] == size) & (files["chk"] == chk) & (files["iterations"] == "1")]
             # throughputs[size] = get_throughputs(filtered, timeframe=50)
-
+            print(filtered)
             try:
-                df = load(filtered[filtered["batch_size"]=="625"]['filename'].iloc[0])
+                df = load(filtered[filtered["batch_size"]=="10000"]['filename'].iloc[0])
                 (full, reduced)= compute_metrics_2(df)
                 metrics[size] = full
             except:
                 metrics[size] = [0, 0]
-                print(f"Error loading {size}, {chk}, 625")
-        plot_latency_samples_2(list(metrics.values()), list(metrics.keys()), f"chk={chk}", window=50)
+                print(f"Error loading {size}, {chk}, 10000")
+        plot_latency_samples_2(list(metrics.values()), list(metrics.keys()), f"chk={chk}", window=500)
         # plot_offered_achieved_throughput(throughputs, f"chk={chk}")
-    plt.show()
+    
+    #plt.show()
 
 def chk_offered_achieved_throughput():
     rows = []
-    for file in glob.glob(os.path.join("latency_comparisons", "*")+".csv"):
-        filename = file.split("\\")[-1].split(".")[0]
+    for file in glob.glob(os.path.join("new_tests", "*")+".csv"):
+        filename = file.split("/")[-1].split(".")[0]
         properties = filename.split("_")[2:] if "trace_chk" in filename else filename.split("_")[1:]
         if len(properties) < 5:
             continue  # skip files not matching expected pattern
@@ -750,7 +757,8 @@ def chk_offered_achieved_throughput():
     files = pd.DataFrame(rows)
     throughputs = {}
     for chk in [True, False]:
-        for size in files['msg_size'].unique():
+        for size in sorted(files['msg_size'].unique()):
+            print(size)
             filtered = files[(files["msg_size"] == size) & (files["chk"] == chk) & (files["iterations"] == "1")]
             throughputs[size] = get_throughputs(filtered, timeframe=50)
             if throughputs[size]=={}:
@@ -759,7 +767,7 @@ def chk_offered_achieved_throughput():
     plt.show()
 if __name__ == "__main__":
     # gc_latency_comparisons(625) #this works ok
-    # chk_latency_timeseries() # works ok
+    chk_latency_timeseries() # works ok
     chk_offered_achieved_throughput()
     # main()
     # latencies_test()

@@ -69,13 +69,13 @@ func main() {
 	broker := flag.String("broker", "tcp://localhost:1883", "The broker URI. ex: tcp://")
 	publishers := flag.Int("publishers", 0, "The number of publishers to simulate (default 1)")
 	subscribers := flag.Int("subscribers", 0, "The number of subscribers to simulate (default 1)")
-	maxInFlight := flag.Int("maxinflight", 2000, "The maximum number of in-flight messages (default 2000)")
+	maxInFlight := flag.Int("maxinflight", 100000, "The maximum number of in-flight messages (default 2000)")
 	flag.Parse()
 	//runtime that makes this environment similar to bench environment
 	runtime.GOMAXPROCS(runtime.NumCPU())
 	runtime.GC()
 	// debug.SetGCPercent(800)
-	debug.SetGCPercent(-1)
+	// debug.SetGCPercent(-1)
 	runtime.LockOSThread()
 	debug.SetMemoryLimit(-1)
 
@@ -182,7 +182,7 @@ func main() {
 						<-t.Done()
 					}(m)
 				default:
-					runtime.GC()
+					// runtime.GC()
 					log.Println("Queuing - ", len(sem))
 
 					//too many pending, drop

@@ -53,7 +53,7 @@ func (c *client) membershipCheck(proofs map[string][]byte) map[string]bool {
 	if err != nil {
 		log.Printf("Error marshalling request body: %v", err)
 	}
-	resp, _ := http.Post("http://localhost:443/root", "application/json", bytes.NewBuffer(reqBodyBytes))
+	resp, _ := http.Post("http://localhost:8443/root", "application/json", bytes.NewBuffer(reqBodyBytes))
 	defer resp.Body.Close()
 
 	var isMember map[string]RootHash

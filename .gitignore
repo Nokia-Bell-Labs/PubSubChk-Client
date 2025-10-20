@@ -20,6 +20,7 @@ _cgo_export.*
 _testmain.go
 
 *.exe
+*.pdf
 
 *.msg
 *.lok
@@ -46,3 +47,4 @@ cmd/ssl/ssl
 cmd/stdinpub/stdinpub
 cmd/stdoutsub/stdoutsub
 cmd/subchk/*/
+main
