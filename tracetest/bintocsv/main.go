@@ -53,6 +53,7 @@ const (
 	PublishRecvChkMetadataStarted       uint32 = 41
 	PublishFired                        uint32 = 0
 	PublishDropped                      uint32 = 42
+	PublishSkipped                      uint32 = 43
 )
 
 var Codes = map[uint32]string{
@@ -99,6 +100,7 @@ var Codes = map[uint32]string{
 	PublishRecvChkMetadataStarted:       "PublishRecvChkMetadataStarted",
 	PublishFired:                        "PublishFired",
 	PublishDropped:                      "PublishDropped",
+	PublishSkipped:                      "PublishSkipped",
 }
 
 func Convert(in string, out string) error {

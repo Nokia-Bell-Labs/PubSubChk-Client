@@ -20,7 +20,7 @@ def testbench():
     chk_values = ["true", "false"]
     #chk_values = ["false"]
     results = []
-    experiment_name = "new_tests"
+    experiment_name = "lower_backpressure_threshold"
     if not os.path.exists("cmd/subchk/"+experiment_name):
         os.makedirs("cmd/subchk/"+experiment_name)
     for message_count, chk, rate in itertools.product(message_counts, chk_values, [10, 50, 100, 500, 1000, 5000, 10000]):

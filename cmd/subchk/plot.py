@@ -701,7 +701,7 @@ def gc_latency_comparisons(msg_size):
 def chk_latency_timeseries():
     # Find all subfolders in latency_comparisons
     rows = []
-    for file in glob.glob(os.path.join("new_tests", "*")+".csv"):
+    for file in glob.glob(os.path.join("lower_backpressure_threshold", "*")+".csv"):
         filename = file.split("/")[-1].split(".")[0]
         properties = filename.split("_")[2:] if "trace_chk" in filename else filename.split("_")[1:]
         if len(properties) < 5:
@@ -724,7 +724,7 @@ def chk_latency_timeseries():
         for size in sorted(files['msg_size'].unique()):
             filtered = files[(files["msg_size"] == size) & (files["chk"] == chk) & (files["iterations"] == "1")]
             # throughputs[size] = get_throughputs(filtered, timeframe=50)
-            print(filtered)
+            #print(filtered)
             try:
                 df = load(filtered[filtered["batch_size"]=="10000"]['filename'].iloc[0])
                 (full, reduced)= compute_metrics_2(df)
@@ -739,7 +739,7 @@ def chk_latency_timeseries():
 
 def chk_offered_achieved_throughput():
     rows = []
-    for file in glob.glob(os.path.join("new_tests", "*")+".csv"):
+    for file in glob.glob(os.path.join("lower_backpressure_threshold", "*")+".csv"):
         filename = file.split("/")[-1].split(".")[0]
         properties = filename.split("_")[2:] if "trace_chk" in filename else filename.split("_")[1:]
         if len(properties) < 5:
@@ -758,16 +758,144 @@ def chk_offered_achieved_throughput():
     throughputs = {}
     for chk in [True, False]:
         for size in sorted(files['msg_size'].unique()):
-            print(size)
+            #print(size)
             filtered = files[(files["msg_size"] == size) & (files["chk"] == chk) & (files["iterations"] == "1")]
             throughputs[size] = get_throughputs(filtered, timeframe=50)
             if throughputs[size]=={}:
                 print(f"Error loading {size}, {chk}")
         plot_offered_achieved_throughput(throughputs, f"chk={chk}")
     plt.show()
+
+def plot_publish_ticker(folder, rate=5000):
+
+    def plot_ticker(x, subplots, rate, title, drops=None, window=500, max_points=5000, include_tail=True):
+        n = len(x)
+        fig, axes = plt.subplots(n, figsize=(7, 2.8 * max(1, n)), constrained_layout=True)
+        if n == 1:
+            axes = np.array([axes])
+
+        for idx, (y_vals, x_vals) in enumerate(x):
+            ax = axes[idx]
+            # --- ensure 1D arrays & align lengths ---
+            y = np.asarray(y_vals, dtype=float).ravel()
+            y = y[~(np.isnan(y))]
+            x = np.asarray(x_vals, dtype=float).ravel()
+            if x.size != y.size:
+                # repair x if mismatched
+                x = np.arange(y.size, dtype=float)
+            y = y/1_000_000_000  # to seconds
+            # --- fast scatter: downsample to ~max_points ---
+            step = max(1, y.size // max_points) if y.size else 1
+            ax.plot(x[::step], y[::step],
+                    linestyle='',
+                    marker=',',  # single-pixel, very fast
+                    markersize=1,
+                    color='grey',
+                    antialiased=False,
+                    label=f"{subplots[idx]} bytes (1/{step} pts)")
+            droplist = drops.index[drops].tolist()
+            ax.vlines(drops[idx][drops[idx]==True], ymin=0, ymax=max(y[::step]), color='lightgrey', linewidth=0.1, alpha=0.6, zorder=0)
+
+            # --- global stats once ---
+            if y.size:
+                mean_y = float(y.mean())
+                print(mean_y)
+                ax.axhline(mean_y, color='midnightblue', linestyle='--', linewidth=1, label=f'Mean {mean_y*1_000:.2f} ms')
+                ax.axhline(1/rate,    color='darkred',     linestyle='--', linewidth=1, label=f'Target interval {(1/rate)*1_000:.2f} ms')
+                x_text = x[-1] + max(1, int(0.02 * max(1, x.size)))
+                ax.text(x_text, mean_y, f"Mean: {mean_y*1_000:.2f} ms", color='midnightblue', va='center')
+                ax.text(x_text, 1/rate,    f"Target interval: {(1/rate)*1_000:.2f} ms",   color='darkred',     va='top')
+            # --- non-overlapping rolling windows (vectorized) ---
+            if window > 1 and y.size >= window:
+                n_full = (y.size // window) * window           # multiple of window
+                if n_full >= window:
+                    y_full = y[:n_full]
+                    n_blocks = n_full // window
+                    y_blocks = y_full.reshape(n_blocks, window)
+
+                    rolling_means = y_blocks.mean(axis=1)
+                    x_win = np.arange(n_blocks) * window
+
+                    mline, = ax.plot(x_win, rolling_means, linestyle='-', linewidth=1.2,
+                                    color='midnightblue', label="Rolling Mean")
+                    mline.set_antialiased(False)
+
+                # optional tail window
+                if include_tail and n_full < y.size:
+                    tail = y[n_full:]
+                    x_tail = n_full
+                    ax.plot([x_tail], [float(tail.mean())], marker='o', ms=3, color='midnightblue')
+            ax.set_xlabel("#samples")
+            ax.set_ylabel("Ticker distance (s)")
+            ax.legend(loc='upper left')
+
+        fig.suptitle(title)
+        plt.savefig(f"{title}-{rate}.pdf", format="pdf", bbox_inches="tight")
+
+
+    # Find all subfolders in latency_comparisons
+    rows = []
+    for file in glob.glob(os.path.join(folder, "*")+".csv"):
+        filename = file.split("/")[-1].split(".")[0]
+        properties = filename.split("_")[2:] if "trace_chk" in filename else filename.split("_")[1:]
+        if len(properties) < 5:
+            continue  # skip files not matching expected pattern
+        row = {
+            "filename": file,
+            "chk": "chk" in filename,
+            "n_pub": properties[0],
+            "n_sub": properties[1],
+            "msg_size": properties[2],
+            "batch_size": properties[3],
+            "iterations": properties[4].split(".")[0]
+        }
+        rows.append(row)
+    files = pd.DataFrame(rows)
+    metrics = {}
+    for chk in [True, False]:
+        drops = []
+        for size in sorted(files['msg_size'].unique()):
+            filtered = files[(files["msg_size"] == size) & (files["chk"] == chk)]
+            try:
+                df = load(filtered[filtered["batch_size"]==str(rate)]['filename'].iloc[0])
+                
+                needed = ['PublishFired', 'PublishDropped', 'PublishSkipped']
+                sub = df.loc[df["reason"].isin(needed), ["arg", "reason", "timestamp"]].copy()
+                # Ensure numeric dtypes (fast path if already numeric)
+                sub["timestamp"] = pd.to_numeric(sub["timestamp"], errors="coerce")
+                sub["arg"] = pd.to_numeric(sub["arg"], errors="coerce")
+
+                # Drop rows with bad data and arg==0
+                sub = sub.dropna(subset=["timestamp"])
+                # If arg is not integral, floor/astype as you did implicitly via groupby keys
+                sub["arg"] = sub["arg"].astype("int64")
+                #sub = sub[sub["arg"] != 0]
+
+                if sub.empty:
+                    return [], []
+                # Make 'reason' categorical to reduce memory & ensure a fixed column order
+                sub["reason"] = pd.Categorical(sub["reason"], categories=needed, ordered=False)
+
+                # Sort so that 'first' truly means earliest timestamp within each arg/reason
+                sub = sub.sort_values(["timestamp"], kind="stable").reset_index()
+                drop_events = (sub["reason"] == "PublishDropped")
+                drop_events = drop_events[::500]
+                drops.append([drop_events])
+                print("drop events", drop_events)
+                ticks = sub["timestamp"].diff()
+
+                x_full = list(range(len(ticks)))
+                metrics[size] = (ticks.tolist(), x_full)
+            except Exception as e:
+                metrics[size] = [0, 0]
+                drops.append([[]])
+                print(f"Error loading {size}, {chk}, 10000: {e.args}")
+        plot_ticker(list(metrics.values()), list(metrics.keys()), rate, f"ticker distance chk={chk}", drops=drops, window=500)
 if __name__ == "__main__":
     # gc_latency_comparisons(625) #this works ok
-    chk_latency_timeseries() # works ok
-    chk_offered_achieved_throughput()
+    #for r in [50, 100, 500, 1000, 5000, 10000]:
+    plot_publish_ticker("lower_backpressure_threshold", rate=10000) #works ok
+    #chk_latency_timeseries() # works ok
+    #chk_offered_achieved_throughput() #works ok
     # main()
     # latencies_test()

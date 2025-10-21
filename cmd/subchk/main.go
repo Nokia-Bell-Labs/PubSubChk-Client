@@ -69,7 +69,7 @@ func main() {
 	broker := flag.String("broker", "tcp://localhost:1883", "The broker URI. ex: tcp://")
 	publishers := flag.Int("publishers", 0, "The number of publishers to simulate (default 1)")
 	subscribers := flag.Int("subscribers", 0, "The number of subscribers to simulate (default 1)")
-	maxInFlight := flag.Int("maxinflight", 100000, "The maximum number of in-flight messages (default 2000)")
+	maxInFlight := flag.Int("maxinflight", 5000, "The maximum number of in-flight messages (default 2000)")
 	flag.Parse()
 	//runtime that makes this environment similar to bench environment
 	runtime.GOMAXPROCS(runtime.NumCPU())
@@ -156,6 +156,7 @@ func main() {
 			for {
 				now := time.Now()
 				if now.After(end) {
+					tracetest.Mark(time.Now().UnixNano(), 43, cid, 0)
 					break
 				}
 				if now.Before(next) {
