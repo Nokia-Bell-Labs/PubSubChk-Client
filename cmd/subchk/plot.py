@@ -793,13 +793,18 @@ def plot_publish_ticker(folder, rate=5000):
                     color='grey',
                     antialiased=False,
                     label=f"{subplots[idx]} bytes (1/{step} pts)")
-            droplist = drops.index[drops].tolist()
-            ax.vlines(drops[idx][drops[idx]==True], ymin=0, ymax=max(y[::step]), color='lightgrey', linewidth=0.1, alpha=0.6, zorder=0)
+            cutoff_x = x[::step]
+            if isinstance(drops[idx], pd.Series):
+                mask = drops[idx].to_list()[::step]
+                print(len(mask), len(cutoff_x))
+                if len(mask) != len(cutoff_x):
+                    mask = mask[:len(cutoff_x)]
+                ax.vlines(cutoff_x[mask], ymin=0, ymax=max(y[::step]), color='lightgrey', linewidth=0.1, alpha=0.6, zorder=0)
 
             # --- global stats once ---
             if y.size:
                 mean_y = float(y.mean())
-                print(mean_y)
+                #print(mean_y)
                 ax.axhline(mean_y, color='midnightblue', linestyle='--', linewidth=1, label=f'Mean {mean_y*1_000:.2f} ms')
                 ax.axhline(1/rate,    color='darkred',     linestyle='--', linewidth=1, label=f'Target interval {(1/rate)*1_000:.2f} ms')
                 x_text = x[-1] + max(1, int(0.02 * max(1, x.size)))
@@ -828,6 +833,10 @@ def plot_publish_ticker(folder, rate=5000):
             ax.set_xlabel("#samples")
             ax.set_ylabel("Ticker distance (s)")
             ax.legend(loc='upper left')
+            p99 = float(np.percentile(y, 99, method='linear'))
+            p1 = float(np.percentile(y, 1, method='linear'))
+            ax.set_ylim(bottom=max(0, p1 - 0.1*(p99 - p1)), top=p99 + 0.1*(p99 - p1))
+
 
         fig.suptitle(title)
         plt.savefig(f"{title}-{rate}.pdf", format="pdf", bbox_inches="tight")
@@ -879,9 +888,8 @@ def plot_publish_ticker(folder, rate=5000):
                 # Sort so that 'first' truly means earliest timestamp within each arg/reason
                 sub = sub.sort_values(["timestamp"], kind="stable").reset_index()
                 drop_events = (sub["reason"] == "PublishDropped")
-                drop_events = drop_events[::500]
-                drops.append([drop_events])
-                print("drop events", drop_events)
+                #drop_events = drop_events[::500]
+                drops.append(drop_events)
                 ticks = sub["timestamp"].diff()
 
                 x_full = list(range(len(ticks)))
@@ -893,8 +901,8 @@ def plot_publish_ticker(folder, rate=5000):
         plot_ticker(list(metrics.values()), list(metrics.keys()), rate, f"ticker distance chk={chk}", drops=drops, window=500)
 if __name__ == "__main__":
     # gc_latency_comparisons(625) #this works ok
-    #for r in [50, 100, 500, 1000, 5000, 10000]:
-    plot_publish_ticker("lower_backpressure_threshold", rate=10000) #works ok
+    for r in [50, 100, 500, 1000, 5000, 10000]:
+        plot_publish_ticker("lower_backpressure_threshold", rate=r) #works ok
     #chk_latency_timeseries() # works ok
     #chk_offered_achieved_throughput() #works ok
     # main()
