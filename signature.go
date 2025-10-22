@@ -20,8 +20,8 @@ type AggregatePublicKey = blst.P2Aggregate
 const DST = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_"
 const clockThreshold = 10
 
-type clocksVector = map[string]Clock
-type Clock uint32
+type clocksVector = map[string]Clock //clocksVector is implemented for receivers (subscribers).
+type Clock uint32                    //Clocks are elemnts of the clocksVector, representing the rolling clock for each publisher
 
 func base(c Clock) uint16 {
 	return uint16(c >> 16)

@@ -197,6 +197,9 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 					message.Payload = message.Payload[ptr+len:]
 					tracetest.Mark(time.Now().UnixNano(), PublishSigValidationStarted, client.options.ClientID, uint64(message.MessageID))
 					data := append(append(message.Payload, message.PublicKey...), encodeUint16(message.Clock)...)
+					if (message.Signature == nil) || (message.PublicKey == nil) || data == nil {
+						return
+					}
 					if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, data, []byte(DST)) {
 						tracetest.Mark(time.Now().UnixNano(), PublishSigValidationDone, client.options.ClientID, uint64(message.MessageID))
 						tracetest.Mark(time.Now().UnixNano(), PublishClockChkStarted, client.options.ClientID, uint64(message.MessageID))
@@ -212,12 +215,12 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 						} else {
 							log.Println("WARNING: Inconsistent clocks! ACK not sent")
 							tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
-							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(message.MessageID))
-							pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
-							signature := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
-							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
-							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
-							//m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
+							// tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(message.MessageID))
+							// pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
+							// _ = new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
+							// tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
+							//m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
+							m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
 						}
 					} else {
 						log.Println("WARNING: Signature verification failed! ACK not sent")
@@ -343,7 +346,7 @@ func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte,
 	}
 
 	state := localClocks[topic]
-	log.Printf("Known Publisher Clock: %d, Base: %d, Mask: %08b", clock, base(state), mask(state))
+	// log.Printf("Known Publisher Clock: %d, Base: %d, Mask: %08b", clock, base(state), mask(state))
 	prevState := state
 	state, missed := Update(state, clock)
 	if missed {

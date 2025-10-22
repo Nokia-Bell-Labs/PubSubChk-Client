@@ -181,7 +181,7 @@ type client struct {
 	pingOutstanding int32 // set to 1 if a ping has been sent but response not ret received
 
 	membershipcheckOutstanding int32                        //PubSubChk - set to 1 if a membership check has been sent but response not received
-	lastClocks                 map[string]uint16            //PubSubChk - FOR PUBLISHERS maps topics->lastClock
+	lastClocks                 sync.Map                     //map[string]*atomic.Uint32    //PubSubChk - FOR PUBLISHERS maps topics->lastClock
 	unackedClocks              map[string][]uint16          //PubSubChk - FOR PUBLISHERS for each topic, a list of message clocks sent out but whose subscribers'signature has not been verified yet
 	publishersMap              map[PublicKey]clocksVector   //PubSubChk - map of publishers' public keys to their clocks vectors
 	topicRoots                 map[string]map[uint16][]byte //PubSubChk - for each topic a set of generations of the root hash. TODO Element should be deleted when merkle tree is verified
@@ -233,7 +233,7 @@ func NewClient(o *ClientOptions) Client {
 	c.obound = make(chan *PacketAndToken)
 	c.oboundP = make(chan *PacketAndToken)
 	c.backoff = newBackoffController()
-	c.lastClocks = make(map[string]uint16)
+	c.lastClocks = sync.Map{}
 	c.unackedClocks = make(map[string][]uint16)
 	c.publishersMap = make(map[PublicKey]clocksVector)
 	c.topicRoots = make(map[string]map[uint16][]byte)
@@ -916,8 +916,13 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 	if c.options.SecretKey != nil {
 		tracetest.Mark(time.Now().UnixNano(), PublishChkMetadataGenerationStarted, c.options.ClientID, uint64(mID))
 		pub.PublicKey = c.options.PublicKey
-		c.lastClocks[topic] += 1
-		pub.Clock = c.lastClocks[topic]
+
+		v, _ := c.lastClocks.LoadOrStore(topic, &atomic.Uint32{})
+		clock := v.(*atomic.Uint32)
+		newClock := clock.Add(1)
+		log.Println("New clock value for topic", topic, "is", newClock)
+		pub.Clock = uint16(newClock)
+
 		data := append(append(pub.Payload, pub.PublicKey...), encodeUint16(pub.Clock)...)
 		pub.Signature = new(Signature).Sign(c.options.SecretKey, data, []byte(DST)).Compress()
 		if !(new(SignatureMinSig).VerifyCompressed(pub.Signature, true, pub.PublicKey, true, data, []byte(DST))) {
