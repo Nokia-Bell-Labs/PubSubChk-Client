@@ -1420,7 +1420,27 @@ func (c *client) getAllPublishersMap() map[PublicKey]clocksVector { //PubSubChk
 	return c.publishersMap
 }
 func (c *client) setClock(pk PublicKey, topic string, clock uint16) { //PubSubChk
-	c.publishersMap[pk][topic] = clock
+	localClocks, ok := c.publishersMap[pk]
+	if !ok {
+		localClocks = make(clocksVector)
+		c.publishersMap[pk] = localClocks
+	}
+
+	st, exists := localClocks[topic]
+	if !exists {
+		localClocks[topic] = pack(clock, (1<<clockThreshold - 1)) //initialize with mask to all 1s to avoid false positives at clock window validation
+		log.Println("Clocks set!", c.publishersMap)
+		return
+	}
+
+	// If server's value is ahead, advance via Update; if behind, keep local.
+	b := base(st)
+	if uint16(clock-b)&0x8000 == 0 { // clock >= b (no wrap-back)
+		newSt, _ := Update(st, clock)
+		localClocks[topic] = newSt
+		// else: ignore stale server value
+	}
+
 	log.Println("Clocks set!", c.publishersMap)
 }
 func (c *client) isAsyncClocks() bool { //PubSubChk

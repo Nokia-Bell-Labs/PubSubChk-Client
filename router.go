@@ -297,87 +297,118 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 
 func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte, topic string, clock uint16, asyncClocks bool) bool {
 	pk := *new(PublicKey).Uncompress(compPublicKey)
-	localClocks, ok := publishersMap[pk]
+	localClocks, exists := publishersMap[pk]
 	//new publisher: download their clocks from the key transparency server
-	if !ok {
+	if !exists {
 		log.Println("New Publisher")
 		//Initialize a new publisher
-		publishersMap[pk] = make(clocksVector)
 		localClocks := make(clocksVector)
+		publishersMap[pk] = localClocks
 		//asyncClocks downloads clocks for a given publisher the first time it is seen by the client. Should reduce overhead and easily cleanup when a publisher is gone
 		//if async mode pull now all clocks
 		if asyncClocks {
-			log.Println("Downloading clocks for new publisher")
+			log.Println("New publisher (async): fetching clocks")
 			resp, err := http.Get("http://localhost:8443/clocks?pubkey=" + base64.StdEncoding.EncodeToString(compPublicKey))
-			if err != nil {
-				log.Println("Failed to fetch clocks from localhost:", err)
-				log.Println("INFO: server error is treated as new publisher") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found
-				publishersMap[pk][topic] = clock                              // initialize with the current clock
-				return true
-			}
-			defer resp.Body.Close()
-			serverClocks := make(clocksVector)
-			if err := json.NewDecoder(resp.Body).Decode(&serverClocks); err != nil {
-				log.Println("Failed to decode clocks response:", err)
-				return false
-			}
+			if err == nil {
+				defer resp.Body.Close()
 
-			localClocks = serverClocks
-
-			if localClocks[topic] == clock-1 {
-				localClocks[topic] = clock
-				//return true
-			} else if localClocks[topic] < clock-1 {
-				log.Println("WARNING: Clock from server was behind the new packet. Updating")
-				localClocks[topic] = clock
-				//TODO: maybe keep a flag if misaligned at the beginning?
-				//return true
+				serverClocks := make(map[string]uint16)
+				if err := json.NewDecoder(resp.Body).Decode(&serverClocks); err == nil {
+					for t, latest := range serverClocks {
+						localClocks[t] = pack(latest, (1<<clockThreshold)-1)
+					}
+				} else {
+					log.Println("WARNING: Failed to decode clocks response:", err)
+				}
 			} else {
-				log.Println("ERROR: New packet is old (less than the latest from the server). Inconsistent")
-				return false
+				log.Println("WARNING: Failed to fetch clocks from localhost:", err)
+				log.Println("INFO: server error is treated as new publisher") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found
 			}
 		} else {
-			log.Println("AsyncClocks disabled")
+			log.Println("New publisher (sync): no server seed")
+			// In sync mode a new publisher can only start with 1
 			if clock != 1 {
 				log.Println("ERROR: Clock from new publisher is inconsistent (not 1)")
 				return false
 			}
-			//initialize with the current clock
-			localClocks[topic] = clock
-			log.Println("Clocks: ", localClocks)
-			//return true
+			localClocks[topic] = pack(0, (1<<clockThreshold)-1)
 		}
-		publishersMap[pk] = localClocks
-		log.Println("Updating publisher map: ", publishersMap[pk])
+		//First packet - accept
+		state := localClocks[topic]
+		log.Printf("Initial state: %d, %08b", base(state), mask(state))
+
+		state, _ = Update(state, clock)
+		localClocks[topic] = state
 		return true
-	} else {
-		//publisher already known, check if topic is known
-		localTopicClock, ok := localClocks[topic]
-		if !ok {
-			//new topic for an old publisher
-			if clock != 1 {
-				//old publisher, new topic but clock NOT 1 (unexpected)
-				log.Println("ERROR: Clock from old publisher is inconsistent.")
-				return false
-			}
-			log.Println("Old publisher, new topic, clock 1")
-			localTopicClock = clock
-			//return true
-		} else {
-			if localTopicClock == clock-1 { //old publisher, old topic, clock is correct
-				// log.Println("Old publisher, aligned clock is fine")
-				localTopicClock = clock //update clock for this topic
-				//return true
-			} else {
-				log.Println("Clock from old packet is inconsistent with database")
-				return false //old publisher, old topic, clock is incorrect
-			}
-		}
-		// log.Println("Updating local clock for topic", topic, "to", localTopicClock)
-		localClocks[topic] = localTopicClock
 	}
-	// log.Println("Updating local clocks to: ", localClocks)
-	publishersMap[pk] = localClocks
-	// log.Println("Updating publisher map to: ", publishersMap[pk])
+
+	state := localClocks[topic]
+	log.Printf("Known Publisher Clock: %d, Base: %d, Mask: %08b", clock, base(state), mask(state))
+	prevState := state
+	state, missed := Update(state, clock)
+	if missed {
+		log.Printf("ERROR: missed clocks (previous clock=%d, incoming=%d)\n", base(prevState), clock)
+		localClocks[topic] = state
+		return false
+	}
+	localClocks[topic] = state
 	return true
 }
+
+// 			if localClocks[topic] == clock-1 {
+// 				localClocks[topic] = clock
+// 				//return true
+// 			} else if localClocks[topic] < clock-1 {
+// 				log.Println("WARNING: Clock from server was behind the new packet. Updating")
+// 				localClocks[topic] = clock
+// 				//TODO: maybe keep a flag if misaligned at the beginning?
+// 				//return true
+// 			} else {
+// 				log.Println("ERROR: New packet is old (less than the latest from the server). Inconsistent")
+// 				return false
+// 			}
+// 		} else {
+// 			log.Println("AsyncClocks disabled")
+// 			if clock != 1 {
+// 				log.Println("ERROR: Clock from new publisher is inconsistent (not 1)")
+// 				return false
+// 			}
+// 			//initialize with the current clock
+// 			localClocks[topic] = clock
+// 			log.Println("Clocks: ", localClocks)
+// 			//return true
+// 		}
+// 		publishersMap[pk] = localClocks
+// 		log.Println("Updating publisher map: ", publishersMap[pk])
+// 		return true
+// 	} else {
+// 		//publisher already known, check if topic is known
+// 		localTopicClock, ok := localClocks[topic]
+// 		if !ok {
+// 			//new topic for an old publisher
+// 			if clock != 1 {
+// 				//old publisher, new topic but clock NOT 1 (unexpected)
+// 				log.Println("ERROR: Clock from old publisher is inconsistent.")
+// 				return false
+// 			}
+// 			log.Println("Old publisher, new topic, clock 1")
+// 			localTopicClock = clock
+// 			//return true
+// 		} else {
+// 			if localTopicClock == clock-1 { //old publisher, old topic, clock is correct
+// 				// log.Println("Old publisher, aligned clock is fine")
+// 				localTopicClock = clock //update clock for this topic
+// 				//return true
+// 			} else {
+// 				log.Println("Clock from old packet is inconsistent with database")
+// 				return false //old publisher, old topic, clock is incorrect
+// 			}
+// 		}
+// 		// log.Println("Updating local clock for topic", topic, "to", localTopicClock)
+// 		localClocks[topic] = localTopicClock
+// 	}
+// 	// log.Println("Updating local clocks to: ", localClocks)
+// 	publishersMap[pk] = localClocks
+// 	// log.Println("Updating publisher map to: ", publishersMap[pk])
+// 	return true
+// }

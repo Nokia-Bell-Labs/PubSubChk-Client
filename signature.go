@@ -18,8 +18,58 @@ type AggregateSignature = blst.P1Aggregate
 type AggregatePublicKey = blst.P2Aggregate
 
 const DST = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_PUBSUBCHK_NUL_"
+const clockThreshold = 10
 
-type clocksVector = map[string]uint16
+type clocksVector = map[string]Clock
+type Clock uint32
+
+func base(c Clock) uint16 {
+	return uint16(c >> 16)
+}
+func mask(c Clock) uint16 {
+	return uint16(c)
+}
+func pack(b, m uint16) Clock {
+	return Clock(uint32(b)<<16 | uint32(m))
+}
+
+// returns updated rolling clock and whether
+func Update(c Clock, latest uint16) (Clock, bool) {
+	if c == 0 {
+		log.Println("Initializing clock to", latest)
+		return pack(latest, 1), false
+	}
+	b := base(c)
+	m := mask(c)
+	delta := uint16(latest - b)
+	if delta == 0 {
+		log.Println("Delta zero, duplicate message for base:", b)
+		return c, true //shouldnt happen
+	}
+	if delta&0x8000 != 0 {
+		//counter is behind
+		distance := uint16(b - latest)
+		if distance < clockThreshold {
+			m |= 1 << distance //set the distance(th) bit of the mask to 1
+			return pack(b, m), false
+		}
+		log.Println("WARNING: Clock too old! Received:", b, "Current:", latest)
+		return c, true //throws error because it's too far behind
+	}
+
+	if delta >= clockThreshold { //if everything falls out of the mask, check if everything received
+		outcome := m != (1<<clockThreshold - 1)
+		log.Println("Clock too advanced. Advancing base from", b, "to", latest, "missed messages?", outcome)
+		return pack(latest, 1), outcome
+	}
+	expiring := (m >> (clockThreshold - delta)) & ((1 << delta) - 1)
+	// log.Printf("Received %d, have mask %08b, base %08b - falling out %08b, masked by %08b\n", latest, m, b, (m >> (clockThreshold - delta)), (1<<delta - 1))
+	missed := expiring != ((1 << delta) - 1)
+
+	m = m<<delta | 1
+	return pack(latest, m), missed
+
+}
 
 type extPubKey struct {
 	key *PublicKey

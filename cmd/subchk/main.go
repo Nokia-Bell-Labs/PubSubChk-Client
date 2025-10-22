@@ -125,7 +125,7 @@ func main() {
 	var wg sync.WaitGroup
 	for i := 0; i < *publishers; i++ {
 		log.Println("spawning publisher", i)
-		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetBenches(true)
+		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetBenches(true).SetWriteTimeout(1 * time.Second).SetOrderMatters(false)
 		opts.SetDefaultPublishHandler(f)
 		opts.SetPingTimeout(1 * time.Second)
 		if *chk {
@@ -156,7 +156,7 @@ func main() {
 			for {
 				now := time.Now()
 				if now.After(end) {
-					tracetest.Mark(time.Now().UnixNano(), 43, cid, 0)
+					tracetest.Mark(time.Now().UnixNano(), 43, cid, 0) //PublishSkipped - shows how many were late
 					break
 				}
 				if now.Before(next) {
@@ -168,23 +168,28 @@ func main() {
 				next = next.Add(period)
 				select {
 				case sem <- struct{}{}:
-					log.Println("Remaining:", len(sem))
+					// log.Println("Remaining:", len(sem))
 					//got the token, can publish
 					ts := time.Now().UnixNano()
 					tracetest.Mark(ts, 0, cid, 0) //PublishFired
 					go func(msg []byte) {
 						defer func() { <-sem }()
-						// log.Println("Publishing...")
 						t := client.Publish("pizza/ciao", byte(*qos), false, msg)
-						// if _, ok := t.(*mqtt.PublishToken); ok {
-						// } else {
-						// 	log.Printf("Failed to cast Token to PublishToken")
-						// }
-						<-t.Done()
+
+						ok := t.WaitTimeout(1 * time.Second) // true = regularly finished before 1s, false = timed out
+						if ok {
+							if err := t.Error(); err != nil {
+								//error, whatever
+							} else {
+								// count success
+							}
+						} else {
+							tracetest.Mark(time.Now().UnixNano(), 44, cid, 0) //PublishFailedAtBroker
+						}
 					}(m)
 				default:
 					// runtime.GC()
-					log.Println("Queuing - ", len(sem))
+					// log.Println("Queuing - ", len(sem))
 
 					//too many pending, drop
 					tracetest.Mark(scheduled.UnixNano(), 42, cid, 0) //PublishDropped

@@ -191,6 +191,50 @@ func Test_Subscribe_Multiple_1_1(t *testing.T) {
 		t.Fatalf("Publisher or Subscriber should not be connected after Disconnect()")
 	}
 }
+func Test_Subscribe_Multiple_N(t *testing.T) {
+	pops := NewClientOptions()
+	pops.AddBroker(FVTTCP)
+	pops.SetClientID("Publisher")
+	if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	p := NewClient(pops)
+
+	sops := NewClientOptions()
+	sops.AddBroker(FVTTCP)
+	sops.SetClientID("Subscriber")
+	if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	s := NewClient(sops)
+
+	sToken := s.Connect()
+	if sToken.Wait() && sToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+	}
+
+	subToken := s.Subscribe("/test/sub", 1, nil)
+	if subToken.Wait() && subToken.Error() != nil {
+		t.Fatalf("Error on Client.Subscribe(): %v", subToken.Error())
+	}
+	pToken := p.Connect()
+	if pToken.Wait() && pToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
+	}
+	for i := 0; i < 20; i++ {
+		if token := p.Publish("/test/sub", 1, false, fmt.Sprintf("Publish %dth message", i)); token.Wait() && token.Error() != nil {
+			t.Fatalf("Error on Client.Publish(): %v", token.Error())
+		}
+	}
+	time.Sleep(1 * time.Second)
+	// p.MultiAckRequest([]string{"/test/sub"}, []uint16{1})
+	// time.Sleep(2 * time.Second)
+	p.Disconnect(250)
+	s.Disconnect(250)
+	if p.IsConnected() || s.IsConnected() {
+		t.Fatalf("Publisher or Subscriber should not be connected after Disconnect()")
+	}
+}
 func Test_Subscribe_SameTopic_10_1(t *testing.T) {
 	//initialize 10 clients, subscribe them all to the same topic. Disconnect all.
 	var clients []Client

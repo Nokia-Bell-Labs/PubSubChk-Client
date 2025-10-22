@@ -267,8 +267,8 @@ func startIncomingComms(conn io.Reader,
 						b64 := base64.StdEncoding.EncodeToString([]byte(joined))
 						resp, err := http.Get("http://localhost:8443/clocks?topics=" + b64)
 						if err != nil || resp.StatusCode != 200 {
-							log.Println("Failed to fetch clocks from localhost:", err)
-							log.Println("INFO: server error is treated as new topic") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found
+							log.Println("Failed to fetch clocks from localhost:", err, resp.StatusCode)
+							log.Println("INFO: server error is treated as new topic (next clock must be 1)") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found
 							empty := []byte(`{}`)
 							resp = &http.Response{
 								Body: io.NopCloser(bytes.NewReader(empty)),
