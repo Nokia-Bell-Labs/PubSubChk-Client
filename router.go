@@ -22,6 +22,7 @@ import (
 	"container/list"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -183,53 +184,7 @@ func (r *router) matchAndDispatch(messages <-chan *packets.PublishPacket, order 
 			r.RLock()
 			var m Message
 			if client.options.SecretKey != nil {
-				tracetest.Mark(time.Now().UnixNano(), PublishRecvChkMetadataStarted, client.options.ClientID, uint64(message.MessageID))
-				if len(message.Payload) > 100 {
-					message.Clock = uint16(message.Payload[0])<<8 | uint16(message.Payload[1])
-					ptr := 2
-					len := int(message.Payload[ptr])<<8 | int(message.Payload[ptr+1])
-					ptr += 2
-					message.PublicKey = message.Payload[ptr : ptr+len]
-					ptr += len
-					len = int(message.Payload[ptr])<<8 | int(message.Payload[ptr+1])
-					ptr += 2
-					message.Signature = message.Payload[ptr : ptr+len]
-					message.Payload = message.Payload[ptr+len:]
-					tracetest.Mark(time.Now().UnixNano(), PublishSigValidationStarted, client.options.ClientID, uint64(message.MessageID))
-					data := append(append(message.Payload, message.PublicKey...), encodeUint16(message.Clock)...)
-					if (message.Signature == nil) || (message.PublicKey == nil) || data == nil {
-						return
-					}
-					if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, data, []byte(DST)) {
-						tracetest.Mark(time.Now().UnixNano(), PublishSigValidationDone, client.options.ClientID, uint64(message.MessageID))
-						tracetest.Mark(time.Now().UnixNano(), PublishClockChkStarted, client.options.ClientID, uint64(message.MessageID))
-						if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock, client.options.AsyncClocks) {
-							tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
-							// log.Printf("[%s] %d: %s\n", message.TopicName, message.Clock, string(message.Payload))
-							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(message.MessageID))
-							pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
-							// log.Println("PubAck payload:", pubAckPayload)
-							signature := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
-							tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
-							m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
-						} else {
-							log.Println("WARNING: Inconsistent clocks! ACK not sent")
-							tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
-							// tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(message.MessageID))
-							// pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
-							// _ = new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
-							// tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
-							//m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
-							m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
-						}
-					} else {
-						log.Println("WARNING: Signature verification failed! ACK not sent")
-						m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
-					}
-					//TODO change into this https://pkg.go.dev/bytes#example-Buffer-Reader + put somewhere else
-				} else {
-					DEBUG.Println(ROU, "matchAndDispatch received CHK message with invalid payload")
-				}
+				m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, client))
 			} else {
 				m = messageFromPublish(message, ackFunc(ackInChan, client.persist, message))
 			}
@@ -311,7 +266,7 @@ func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte,
 		//if async mode pull now all clocks
 		if asyncClocks {
 			log.Println("New publisher (async): fetching clocks")
-			resp, err := http.Get("http://localhost:8443/clocks?pubkey=" + base64.StdEncoding.EncodeToString(compPublicKey))
+			resp, err := http.Get(fmt.Sprintf("%s/clocks?pubkey=%s", TTPAddress, base64.StdEncoding.EncodeToString(compPublicKey)))
 			if err == nil {
 				defer resp.Body.Close()
 

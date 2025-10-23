@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"time"
 
+	"github.com/eclipse/paho.mqtt.golang/packets"
+	"github.com/eclipse/paho.mqtt.golang/tracetest"
 	blst "github.com/supranational/blst/bindings/go"
 	mt "github.com/txaty/go-merkletree"
 )
@@ -103,7 +107,7 @@ func (c *client) membershipCheck(proofs map[string][]byte) map[string]bool {
 	if err != nil {
 		log.Printf("Error marshalling request body: %v", err)
 	}
-	resp, _ := http.Post("http://localhost:8443/root", "application/json", bytes.NewBuffer(reqBodyBytes))
+	resp, _ := http.Post(fmt.Sprintf("%s/root", TTPAddress), "application/json", bytes.NewBuffer(reqBodyBytes))
 	defer resp.Body.Close()
 
 	var isMember map[string]RootHash
@@ -204,4 +208,39 @@ type RootRequest struct {
 type RootHash struct {
 	Hash       []byte
 	Generation uint16
+}
+
+func ValidatePublish(message *packets.PublishPacket, client *client) bool {
+	//tracetest.Mark(time.Now().UnixNano(), PublishRecvChkMetadataStarted, client.options.ClientID, uint64(message.MessageID))
+	tracetest.Mark(time.Now().UnixNano(), PublishSigValidationStarted, client.options.ClientID, uint64(message.MessageID))
+	data := append(append(message.Payload, message.PublicKey...), encodeUint16(message.Clock)...)
+	if (message.Signature == nil) || (message.PublicKey == nil) || data == nil {
+		log.Println("WARNING: Missing signature or public key in the message!")
+		return false
+	}
+	if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, data, []byte(DST)) {
+		tracetest.Mark(time.Now().UnixNano(), PublishSigValidationDone, client.options.ClientID, uint64(message.MessageID))
+		tracetest.Mark(time.Now().UnixNano(), PublishClockChkStarted, client.options.ClientID, uint64(message.MessageID))
+		if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock, client.options.AsyncClocks) {
+			tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
+			// log.Printf("[%s] %d: %s\n", message.TopicName, message.Clock, string(message.Payload))
+			// tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(message.MessageID))
+			// pubAckPayload := append(message.Payload, encodeUint16(message.Clock)...)
+			// // log.Println("PubAck payload:", pubAckPayload)
+			// signature := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
+			// tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
+			// m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
+		} else {
+			log.Println("WARNING: Inconsistent clocks! ACK not sent")
+			tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
+			return false
+			// m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
+		}
+	} else {
+		log.Println("WARNING: Signature verification failed! ACK not sent")
+		tracetest.Mark(time.Now().UnixNano(), PublishSigValidationDone, client.options.ClientID, uint64(message.MessageID))
+		return false
+		// m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))
+	}
+	return true
 }

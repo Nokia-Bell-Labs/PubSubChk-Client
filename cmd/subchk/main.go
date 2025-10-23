@@ -125,7 +125,7 @@ func main() {
 	var wg sync.WaitGroup
 	for i := 0; i < *publishers; i++ {
 		log.Println("spawning publisher", i)
-		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetBenches(true).SetWriteTimeout(1 * time.Second).SetOrderMatters(false)
+		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetWriteTimeout(1 * time.Second).SetOrderMatters(false)
 		opts.SetDefaultPublishHandler(f)
 		opts.SetPingTimeout(1 * time.Second)
 		if *chk {
@@ -140,8 +140,6 @@ func main() {
 
 		go func(client mqtt.Client, n int, nm int) {
 			period := time.Second / time.Duration(*rate)
-			end := time.Now().Add(time.Duration(*maxtime) * time.Second)
-			next := time.Now()
 
 			sem := make(chan struct{}, *maxInFlight)
 
@@ -152,6 +150,8 @@ func main() {
 			}
 			defer wg.Done()
 			<-startPublishers
+			end := time.Now().Add(time.Duration(*maxtime) * time.Second)
+			next := time.Now()
 
 			for {
 				now := time.Now()
@@ -190,18 +190,11 @@ func main() {
 				default:
 					// runtime.GC()
 					// log.Println("Queuing - ", len(sem))
-
 					//too many pending, drop
 					tracetest.Mark(scheduled.UnixNano(), 42, cid, 0) //PublishDropped
 				}
 			}
 		}(p, *rate, *message)
-
-		// log.Println("Waiting for iteration", i, "to complete...")
-		// time.Sleep(time.Duration(*maxtime) * time.Second)
-		// done <- true
-		// log.Println("Iteration", i, "completed")
-
 	}
 
 	//spawn subscribers
@@ -209,7 +202,7 @@ func main() {
 	for i := 0; i < *subscribers; i++ {
 		log.Println("spawning subscriber", i)
 
-		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("s%d", i)).SetBenches(true)
+		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("s%d", i))
 		opts.SetDefaultPublishHandler(f)
 		opts.SetPingTimeout(1 * time.Second)
 		if *chk {
@@ -237,7 +230,4 @@ func main() {
 		s.Disconnect(250)
 	}
 	log.Println("Test done.")
-
-	// log.Println("Press Enter to exit...")
-	// fmt.Scanln()
 }

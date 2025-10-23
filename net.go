@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -265,7 +266,7 @@ func startIncomingComms(conn io.Reader,
 						log.Println("Downloading clocks for new topic(s):", t.subs)
 						joined := strings.Join(t.subs, "&")
 						b64 := base64.StdEncoding.EncodeToString([]byte(joined))
-						resp, err := http.Get("http://localhost:8443/clocks?topics=" + b64)
+						resp, err := http.Get(fmt.Sprintf("%s/clocks?topics=%s", TTPAddress, b64))
 						if err != nil || resp.StatusCode != 200 {
 							log.Println("Failed to fetch clocks from localhost:", err, resp.StatusCode)
 							log.Println("INFO: server error is treated as new topic (next clock must be 1)") //TODO: fix this behavior - server MUST respond with a specific code if the publisher is not found
@@ -298,6 +299,53 @@ func startIncomingComms(conn io.Reader,
 			case *packets.PublishPacket:
 				DEBUG.Println(NET, "startIncomingComms: received publish, msgId:", m.MessageID)
 				tracetest.Mark(time.Now().UnixNano(), PublishRecvStarted, c.getClientID(), uint64(m.MessageID))
+				if chk, rh := c.isChk(); chk {
+					p := m.Payload
+					n := len(p)
+					if n < 2 {
+						DEBUG.Println(NET, "publish parse: short payload for clock")
+						break
+					}
+					//parse clock
+					clock := uint16(p[0])<<8 | uint16(p[1])
+					idx := 2
+					//parse public key if public key is present
+					if !rh {
+						if idx+2 > n {
+							DEBUG.Println(NET, "publish parse: short payload for pkLen")
+							break
+						}
+						pkLen := int(p[idx])<<8 | int(p[idx+1])
+						idx += 2
+						if pkLen < 0 || idx+pkLen > n {
+							DEBUG.Println(NET, "publish parse: pk length out of range")
+							break
+						}
+						pk := p[idx : idx+pkLen]
+						m.PublicKey = pk
+						idx += pkLen
+					}
+					// parse signature
+					if idx+2 > n {
+						DEBUG.Println(NET, "publish parse: short payload for sigLen")
+						break
+					}
+					sigLen := int(p[idx])<<8 | int(p[idx+1])
+					idx += 2
+					if sigLen < 0 || idx+sigLen > n {
+						DEBUG.Println(NET, "publish parse: sig length out of range")
+						break
+					}
+					sig := p[idx : idx+sigLen]
+					idx += sigLen
+
+					// remaining payload
+					rest := p[idx:]
+
+					m.Clock = clock
+					m.Signature = sig
+					m.Payload = rest
+				}
 				output <- incomingComms{incomingPub: m}
 			case *packets.PubackPacket:
 				tracetest.Mark(time.Now().UnixNano(), PublishPubackReceived, c.getClientID(), uint64(m.MessageID))
@@ -446,6 +494,7 @@ type commsFns interface {
 	persistInbound(m packets.ControlPacket)            // add the packet to the inbound store
 	pingRespReceived()                                 // Called when a ping response is received
 	membershipCheckRespReceived()                      // Called when a membership check response is received //PubSubChk
+	isChk() (bool, bool)                               // PubSubChk - Check if PubSubChk is enabled
 	getRoots(string) map[uint16][]byte                 // PubSubChk - Get the topic roots for the client (used for membership checks)
 	getPubKey() *PublicKey                             // PubSubChk - Get the public key for the client (used for membership checks)
 	getAllPublishersMap() map[PublicKey]clocksVector   // PubSubChk - Get the publishers map (used for clock checking)
@@ -557,33 +606,47 @@ func ackFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.Publis
 		}
 	}
 }
-func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket, sig []byte) func() {
+func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.PublishPacket, client *client) func() {
 	if packet == nil || oboundP == nil || persist == nil {
 		return func() {
 			log.Println("AckChkFunc: nil args; not sending ack")
 		}
 	}
-
 	return func() {
 		switch packet.Qos {
 		case 1:
-			if packet.Signature == nil {
-				log.Println("AckChkFunc: packet signature is nil, not sending ack")
-				return
+			log.Println("Async? ", client.options.AsyncSignatureValidation)
+			log.Println("Time:", time.Now().UnixNano())
+			if !client.options.AsyncSignatureValidation {
+				result := ValidatePublish(packet, client)
+				if !result {
+					log.Println("AckChkFunc: packet validation failed, not sending ack")
+					return
+				}
 			}
+			pubAckPayload := append(packet.Payload, encodeUint16(packet.Clock)...)
+			// log.Println("PubAck payload:", pubAckPayload)
+			sig := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
 			pa := packets.NewControlPacket(packets.Puback).(*packets.PubackPacket)
 			pa.MessageID = packet.MessageID
 			pa.Signature = sig
-			// log.Println("Chk Publish, will do ack", pa)
-			//PubSubChk TODO implement signature on PubAck
 			DEBUG.Println(NET, "putting puback msg on obound")
 			persistOutbound(persist, pa)
 			oboundP <- &PacketAndToken{p: pa, t: nil}
+			log.Println("Ack sent, time:", time.Now().UnixNano())
+			tracetest.Mark(time.Now().UnixNano(), PubAckSent, client.options.ClientID, uint64(packet.MessageID))
 			DEBUG.Println(NET, "done putting puback msg on obound")
+			if client.options.AsyncSignatureValidation {
+				go func() {
+					result := ValidatePublish(packet, client)
+					if !result {
+						log.Println("WARNING: async packet validation failed after ack was sent")
+					}
+				}()
+			}
 		default:
 			//no ack if not qos 1
 			log.Println("Wrong QoS")
-
 			DEBUG.Println(NET, "qos not 1 - error", packet.Qos)
 		}
 	}

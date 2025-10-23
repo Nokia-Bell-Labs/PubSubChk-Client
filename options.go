@@ -77,53 +77,53 @@ type OpenConnectionFunc func(uri *url.URL, options ClientOptions) (net.Conn, err
 // to create a configuration with difficult to trace issues (e.g. Mosquitto 2.0.12+ will reject connections
 // with KeepAlive=0 by default).
 type ClientOptions struct {
-	Servers                 []*url.URL
-	ClientID                string
-	Username                string
-	Password                string
-	ChkScheme               string       // PubSubChk
-	SecretKey               *blst.Scalar // PubSubChk
-	PublicKey               []byte       // PubSubChk
-	AllowedPublishersKeys   []string     // PubSubChk
-	PoP                     []byte       // PubSubChk
-	ChkSeparator            string       // PubSubChk
-	CredentialsProvider     CredentialsProvider
-	CleanSession            bool
-	Order                   bool
-	WillEnabled             bool
-	WillTopic               string
-	WillPayload             []byte
-	WillQos                 byte
-	WillRetained            bool
-	ProtocolVersion         uint
-	protocolVersionExplicit bool
-	TLSConfig               *tls.Config
-	KeepAlive               int64         // Warning: Some brokers may reject connections with Keepalive = 0.
-	MembershipChkInterval   time.Duration // PubSubChk
-	MultiAckInterval        time.Duration // PubSubChk
-	PingTimeout             time.Duration
-	ConnectTimeout          time.Duration
-	MaxReconnectInterval    time.Duration
-	AutoReconnect           bool
-	ConnectRetryInterval    time.Duration
-	ConnectRetry            bool
-	Store                   Store
-	DefaultPublishHandler   MessageHandler
-	OnConnect               OnConnectHandler
-	OnConnectionLost        ConnectionLostHandler
-	OnReconnecting          ReconnectHandler
-	OnConnectAttempt        ConnectionAttemptHandler
-	WriteTimeout            time.Duration
-	MessageChannelDepth     uint
-	ResumeSubs              bool
-	HTTPHeaders             http.Header
-	WebsocketOptions        *WebsocketOptions
-	MaxResumePubInFlight    int // // 0 = no limit; otherwise this is the maximum simultaneous messages sent while resuming
-	Dialer                  *net.Dialer
-	CustomOpenConnectionFn  OpenConnectionFunc
-	AutoAckDisabled         bool
-	AsyncClocks             bool
-	Benches                 bool // set to true to enable benchmark mode (logs some timestamps)
+	Servers                  []*url.URL
+	ClientID                 string
+	Username                 string
+	Password                 string
+	ChkScheme                string       // PubSubChk
+	SecretKey                *blst.Scalar // PubSubChk
+	PublicKey                []byte       // PubSubChk
+	AllowedPublishersKeys    []string     // PubSubChk
+	PoP                      []byte       // PubSubChk
+	ChkSeparator             string       // PubSubChk
+	CredentialsProvider      CredentialsProvider
+	CleanSession             bool
+	Order                    bool
+	WillEnabled              bool
+	WillTopic                string
+	WillPayload              []byte
+	WillQos                  byte
+	WillRetained             bool
+	ProtocolVersion          uint
+	protocolVersionExplicit  bool
+	TLSConfig                *tls.Config
+	KeepAlive                int64         // Warning: Some brokers may reject connections with Keepalive = 0.
+	MembershipChkInterval    time.Duration // PubSubChk
+	MultiAckInterval         time.Duration // PubSubChk
+	PingTimeout              time.Duration
+	ConnectTimeout           time.Duration
+	MaxReconnectInterval     time.Duration
+	AutoReconnect            bool
+	ConnectRetryInterval     time.Duration
+	ConnectRetry             bool
+	Store                    Store
+	DefaultPublishHandler    MessageHandler
+	OnConnect                OnConnectHandler
+	OnConnectionLost         ConnectionLostHandler
+	OnReconnecting           ReconnectHandler
+	OnConnectAttempt         ConnectionAttemptHandler
+	WriteTimeout             time.Duration
+	MessageChannelDepth      uint
+	ResumeSubs               bool
+	HTTPHeaders              http.Header
+	WebsocketOptions         *WebsocketOptions
+	MaxResumePubInFlight     int // // 0 = no limit; otherwise this is the maximum simultaneous messages sent while resuming
+	Dialer                   *net.Dialer
+	CustomOpenConnectionFn   OpenConnectionFunc
+	AutoAckDisabled          bool
+	AsyncClocks              bool
+	AsyncSignatureValidation bool // PubSubChk: if true, signature validation is done after ack, in a separate go routine
 
 }
 
@@ -139,43 +139,43 @@ type ClientOptions struct {
 //	AutoReconnect: True
 func NewClientOptions() *ClientOptions {
 	o := &ClientOptions{
-		Servers:                 nil,
-		ClientID:                "",
-		Username:                "",
-		Password:                "",
-		ChkScheme:               "",
-		SecretKey:               nil,
-		CleanSession:            true,
-		Order:                   true,
-		WillEnabled:             false,
-		WillTopic:               "",
-		WillPayload:             nil,
-		WillQos:                 0,
-		WillRetained:            false,
-		ProtocolVersion:         0,
-		protocolVersionExplicit: false,
-		KeepAlive:               30,
-		MembershipChkInterval:   100 * time.Second, // PubSubChk
-		PingTimeout:             10 * time.Second,
-		ConnectTimeout:          30 * time.Second,
-		MaxReconnectInterval:    10 * time.Minute,
-		AutoReconnect:           true,
-		ConnectRetryInterval:    30 * time.Second,
-		ConnectRetry:            false,
-		DefaultPublishHandler:   func(client Client, msg Message) {},
-		Store:                   nil,
-		OnConnect:               nil,
-		OnConnectionLost:        DefaultConnectionLostHandler,
-		OnConnectAttempt:        nil,
-		WriteTimeout:            0, // 0 represents timeout disabled
-		ResumeSubs:              false,
-		HTTPHeaders:             make(map[string][]string),
-		WebsocketOptions:        &WebsocketOptions{},
-		Dialer:                  &net.Dialer{Timeout: 30 * time.Second},
-		CustomOpenConnectionFn:  nil,
-		AutoAckDisabled:         false,
-		AsyncClocks:             false, //PubSubChk
-		Benches:                 false, //PubSubChk
+		Servers:                  nil,
+		ClientID:                 "",
+		Username:                 "",
+		Password:                 "",
+		ChkScheme:                "",
+		SecretKey:                nil,
+		CleanSession:             true,
+		Order:                    true,
+		WillEnabled:              false,
+		WillTopic:                "",
+		WillPayload:              nil,
+		WillQos:                  0,
+		WillRetained:             false,
+		ProtocolVersion:          0,
+		protocolVersionExplicit:  false,
+		KeepAlive:                30,
+		MembershipChkInterval:    100 * time.Second, // PubSubChk
+		PingTimeout:              10 * time.Second,
+		ConnectTimeout:           30 * time.Second,
+		MaxReconnectInterval:     10 * time.Minute,
+		AutoReconnect:            true,
+		ConnectRetryInterval:     30 * time.Second,
+		ConnectRetry:             false,
+		DefaultPublishHandler:    func(client Client, msg Message) {},
+		Store:                    nil,
+		OnConnect:                nil,
+		OnConnectionLost:         DefaultConnectionLostHandler,
+		OnConnectAttempt:         nil,
+		WriteTimeout:             0, // 0 represents timeout disabled
+		ResumeSubs:               false,
+		HTTPHeaders:              make(map[string][]string),
+		WebsocketOptions:         &WebsocketOptions{},
+		Dialer:                   &net.Dialer{Timeout: 30 * time.Second},
+		CustomOpenConnectionFn:   nil,
+		AutoAckDisabled:          false,
+		AsyncClocks:              false, //PubSubChk
+		AsyncSignatureValidation: false, // PubSubChk
 	}
 	return o
 }
@@ -259,11 +259,6 @@ func (o *ClientOptions) SetSecretKey(secretKey []byte) (*ClientOptions, error) {
 	// 	log.Println("PoP signature verified successfully")
 	// }
 	return o, nil
-}
-
-func (o *ClientOptions) SetBenches(benches bool) *ClientOptions {
-	o.Benches = benches
-	return o
 }
 
 // SetCredentialsProvider will set a method to be called by this client when
@@ -512,5 +507,10 @@ func (o *ClientOptions) SetCustomOpenConnectionFn(customOpenConnectionFn OpenCon
 //	By default it is set to false. Setting it to true will disable the auto-ack globally.
 func (o *ClientOptions) SetAutoAckDisabled(autoAckDisabled bool) *ClientOptions {
 	o.AutoAckDisabled = autoAckDisabled
+	return o
+}
+
+func (o *ClientOptions) SetAsyncSignatureValidation(valid bool) *ClientOptions {
+	o.AsyncSignatureValidation = valid
 	return o
 }

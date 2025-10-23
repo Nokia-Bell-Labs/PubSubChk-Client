@@ -125,6 +125,7 @@ type Client interface {
 	OptionsReader() ClientOptionsReader
 }
 
+const TTPAddress = "http://localhost:8443"
 const (
 	ConnectStarted                      uint32 = 1  //ok
 	ConnackRcvd                         uint32 = 3  //not used
@@ -237,9 +238,6 @@ func NewClient(o *ClientOptions) Client {
 	c.unackedClocks = make(map[string][]uint16)
 	c.publishersMap = make(map[PublicKey]clocksVector)
 	c.topicRoots = make(map[string]map[uint16][]byte)
-	if c.options.Benches {
-		log.Println("Benchmarking mode")
-	}
 	return c
 }
 
@@ -1453,4 +1451,7 @@ func (c *client) isAsyncClocks() bool { //PubSubChk
 }
 func (c *client) getClientID() string { //PubSubChk
 	return c.options.ClientID
+}
+func (c *client) isChk() (bool, bool) {
+	return c.options.SecretKey != nil, false //for further extension with LtHash
 }

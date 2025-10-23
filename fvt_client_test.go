@@ -203,6 +203,7 @@ func Test_Subscribe_Multiple_N(t *testing.T) {
 	sops := NewClientOptions()
 	sops.AddBroker(FVTTCP)
 	sops.SetClientID("Subscriber")
+	// sops.SetAsyncSignatureValidation(true)
 	if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
 		t.Fatalf("Error setting secret key: %v", err)
 	}
@@ -388,7 +389,7 @@ func Test_Multiack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to marshal topics: %v", err)
 	}
-	req, err := http.NewRequest("GET", "http://localhost:8443/aggpk", bytes.NewBuffer(payload))
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s/aggpk", TTPAddress), bytes.NewBuffer(payload))
 	if err != nil {
 		t.Fatalf("Failed to create HTTP request: %v", err)
 	}
