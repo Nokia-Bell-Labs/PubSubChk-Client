@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
 	"flag"
 	"fmt"
 	"log"
@@ -17,6 +21,27 @@ import (
 	"github.com/eclipse/paho.mqtt.golang/tracetest"
 	blst "github.com/supranational/blst/bindings/go"
 )
+
+var pool *x509.CertPool
+var testCertificate = []byte(`-----BEGIN CERTIFICATE-----
+MIIC9DCCAdygAwIBAgIQIAAdOdk2nkLWyTo4b3iG+jANBgkqhkiG9w0BAQsFADAS
+MRAwDgYDVQQKEwdBY21lIENvMB4XDTI1MTAyOTExMTE0MFoXDTI2MTAyOTExMTE0
+MFowEjEQMA4GA1UEChMHQWNtZSBDbzCCASIwDQYJKoZIhvcNAQEBBQADggEPADCC
+AQoCggEBAKifTaLeK/dgnHUsKiiZy4rzM8fjQ24GwLD4ihD4PcaPfA2z0LGHumXT
+VW2w02QLJ9nbqHEK6m/nF10Bl/rJEPoxeGKZu2zwPofH/lkGnquhxkpR8t4Gjnot
+wuLrCH0b1s9QumiywPrn8/m85lRRZPDZdRTiMYROE/qPg8EQqL3haQn2jolZjOxJ
+EQ20XzgCHhW7DiDR/mB1A+X2HdcVk3r0XgAjNY/diswTxyVaBC5NcaFJdRv5Cqch
+Lz1SvkSbYTCIKRAbTVvc8dPpNKaFz5qGywX4AoCA2i4JK+WJHcs2DHhWNJjg6W3u
+BgfgcuebWYbcaueEHN/xFUmfl7OhYlcCAwEAAaNGMEQwDgYDVR0PAQH/BAQDAgWg
+MBMGA1UdJQQMMAoGCCsGAQUFBwMBMAwGA1UdEwEB/wQCMAAwDwYDVR0RBAgwBocE
+fwAAATANBgkqhkiG9w0BAQsFAAOCAQEABTJ47L8CM2oujzpQ4BLxD/6RHSSFUIUu
+qI0X5JFSjynoxYlWSPPiOSebI+UZxwgHhpi6zmR2S2WWxKiKELOxpib1o+mOSttO
+jCkZG9HMrXZfgsUOyQvYZPxuMh8PwkmtrQFUvGZ1sgCMIC4fVgbWUC0JoBT0rbCf
+1lxEFN9mqv+AIjXxRVyQrLTHibltz53kZPYFjY7wKJ/tATzOYJEty0IQ0mefR5I6
+xbaohjv7vWvJOf4b7fpJgDKdOPuUjqkFlTWGA1OdHMwbcEybFSlhr4NV2Ed2Rku/
+658tJ1sGmLz9TnlE3DBvz4xmpGvA9y1M+VeWxvvQY4zs+hmqhA+MNw==
+-----END CERTIFICATE-----
+`)
 
 /*
 Options:
@@ -38,13 +63,23 @@ var f mqtt.MessageHandler = func(client mqtt.Client, msg mqtt.Message) {
 
 }
 
-func genSecretKey() []byte {
+func genSecretKey(scheme string) []byte {
 	var ikm [32]byte
 	_, err := rand.Read(ikm[:])
 	if err != nil {
 		log.Fatalf("Failed to generate random IKM: %v", err)
 	}
-	return blst.KeyGen(ikm[:]).Serialize()
+	var secret []byte
+	if scheme == "BLS" {
+		secret = blst.KeyGen(ikm[:]).Serialize()
+	} else if scheme == "ED25519" {
+		// ED25519 key generation logic here
+		_, secret, err = ed25519.GenerateKey(bytes.NewReader(ikm[:]))
+		if err != nil {
+			log.Fatalf("Failed to generate ED25519 key: %v", err)
+		}
+	}
+	return secret
 }
 
 func init() {
@@ -70,6 +105,9 @@ func main() {
 	publishers := flag.Int("publishers", 0, "The number of publishers to simulate (default 1)")
 	subscribers := flag.Int("subscribers", 0, "The number of subscribers to simulate (default 1)")
 	maxInFlight := flag.Int("maxinflight", 5000, "The maximum number of in-flight messages (default 2000)")
+	tlsFlag := flag.Bool("tls", false, "Enable TLS")
+	scheme := flag.String("scheme", "BLS", "Signature scheme to use (BLS or ED25519)")
+	async := flag.Bool("async", false, "Enable asynchronous signature verification (default false)")
 	flag.Parse()
 	//runtime that makes this environment similar to bench environment
 	runtime.GOMAXPROCS(runtime.NumCPU())
@@ -93,6 +131,11 @@ func main() {
 	if *action == "sub" && *subscribers == 0 {
 		*subscribers = 1
 	}
+	if *scheme != "BLS" && *scheme != "ED25519" {
+		fmt.Println("Invalid setting for -scheme, must be BLS or ED25519")
+		return
+	}
+
 	log.Printf("Starting %s, chk is %v\n", *action, *chk)
 	log.Printf("\tTrace output file: %s\n", *out)
 	log.Printf("\tIterations: %d\n", *iterations)
@@ -104,18 +147,26 @@ func main() {
 	log.Printf("\tPublishers to spawn: %d\n", *publishers)
 	log.Printf("\tSubscribers to spawn: %d\n", *subscribers)
 	log.Printf("\tEpoch: %d\n", *epoch)
-
+	log.Printf("\tTLS: %v\n", *tlsFlag)
+	log.Printf("\tSignature Scheme: %s\n", *scheme)
 	if os.Getenv("TRACE_OUT") != "" {
 		*out = os.Getenv("TRACE_OUT")
 	}
 	if *chk {
 		*out = *out + "_chk"
+
 	}
-	*out = "cmd/subchk/" + *out + fmt.Sprintf("_%d_%d_%d_%d_%d.bin", *publishers, *subscribers, *message, *rate, *iterations)
-	if err := tracetest.StartFile(*out, 100<<20); err != nil {
+	timestamps_out := "cmd/subchk/" + *out + fmt.Sprintf("_%d_%d_%d_%d_%d.bin", *publishers, *subscribers, *message, *rate, *iterations)
+	mem_out := "cmd/subchk/" + *out + "_mem" + fmt.Sprintf("_%d_%d_%d_%d_%d.bin", *publishers, *subscribers, *message, *rate, *iterations)
+
+	if err := tracetest.StartFile(timestamps_out, 100<<20); err != nil {
 		log.Fatalf("trace start: %v", err)
 	}
-	defer tracetest.Stop(*out)
+	defer tracetest.Stop(timestamps_out)
+	if err := tracetest.StartMemLog(mem_out, 500*time.Millisecond); err != nil {
+		log.Fatalf("StartMemLog: %v", err)
+	}
+	defer tracetest.StopMemLog(mem_out)
 
 	// mqtt.DEBUG = log.New(os.Stdout, "", 0)
 	// mqtt.ERROR = log.New(os.Stdout, "", 0)
@@ -123,78 +174,108 @@ func main() {
 	//spawn publishers
 	startPublishers := make(chan struct{}) // barrier channel
 	var wg sync.WaitGroup
-	for i := 0; i < *publishers; i++ {
-		log.Println("spawning publisher", i)
-		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetWriteTimeout(1 * time.Second).SetOrderMatters(false)
-		opts.SetDefaultPublishHandler(f)
-		opts.SetPingTimeout(1 * time.Second)
-		if *chk {
-			opts.SetSecretKey(genSecretKey())
-		}
-		p := mqtt.NewClient(opts)
-		if token := p.Connect(); token.Wait() && token.Error() != nil {
-			log.Fatalf("Error on Client.Connect(): %v", token.Error())
-		}
-		cid := opts.ClientID
+
+	if *publishers == 0 {
+		// If no publishers, still need to wait for the expected time
 		wg.Add(1)
-
-		go func(client mqtt.Client, n int, nm int) {
-			period := time.Second / time.Duration(*rate)
-
-			sem := make(chan struct{}, *maxInFlight)
-
-			//prepare message before starting the batch
-			m := make([]byte, nm)
-			for k := range m {
-				m[k] = byte('A' + rand.Intn(26))
-			}
+		go func() {
 			defer wg.Done()
 			<-startPublishers
-			end := time.Now().Add(time.Duration(*maxtime) * time.Second)
-			next := time.Now()
-
-			for {
-				now := time.Now()
-				if now.After(end) {
-					tracetest.Mark(time.Now().UnixNano(), 43, cid, 0) //PublishSkipped - shows how many were late
-					break
-				}
-				if now.Before(next) {
-					time.Sleep(next.Sub(now))
-				} else {
-					next = now
-				}
-				scheduled := next //keeps track of when the message was scheduled
-				next = next.Add(period)
-				select {
-				case sem <- struct{}{}:
-					// log.Println("Remaining:", len(sem))
-					//got the token, can publish
-					ts := time.Now().UnixNano()
-					tracetest.Mark(ts, 0, cid, 0) //PublishFired
-					go func(msg []byte) {
-						defer func() { <-sem }()
-						t := client.Publish("pizza/ciao", byte(*qos), false, msg)
-
-						ok := t.WaitTimeout(1 * time.Second) // true = regularly finished before 1s, false = timed out
-						if ok {
-							if err := t.Error(); err != nil {
-								//error, whatever
-							} else {
-								// count success
-							}
-						} else {
-							tracetest.Mark(time.Now().UnixNano(), 44, cid, 0) //PublishFailedAtBroker
-						}
-					}(m)
-				default:
-					// runtime.GC()
-					// log.Println("Queuing - ", len(sem))
-					//too many pending, drop
-					tracetest.Mark(scheduled.UnixNano(), 42, cid, 0) //PublishDropped
-				}
+			log.Printf("No publishers spawned, waiting for %d seconds...\n", *maxtime)
+			time.Sleep(time.Duration(*maxtime) * time.Second)
+			log.Println("Wait period completed")
+		}()
+	} else {
+		for i := 0; i < *publishers; i++ {
+			log.Println("spawning publisher", i)
+			opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetWriteTimeout(1 * time.Second).SetOrderMatters(false)
+			//enable TLS if TLS flag is set
+			if *tlsFlag {
+				pool = x509.NewCertPool()
+				pool.AppendCertsFromPEM(testCertificate)
+				log.Println(pool)
+				opts.SetTLSConfig(&tls.Config{RootCAs: pool})
 			}
-		}(p, *rate, *message)
+			log.Println(pool)
+			opts.SetDefaultPublishHandler(f)
+			opts.SetPingTimeout(1 * time.Second)
+			//enable CHK if chk flag is set
+			if *chk {
+				opts.SetSecretKey(genSecretKey(*scheme))
+			}
+			if *async {
+				opts.SetAsyncSignatureValidation(true)
+			}
+			p := mqtt.NewClient(opts)
+			if token := p.Connect(); token.Wait() && token.Error() != nil {
+				log.Fatalf("Error on Client.Connect(): %v", token.Error())
+			}
+			cid := opts.ClientID
+			wg.Add(1)
+
+			go func(client mqtt.Client, n int, nm int) {
+				period := time.Second / time.Duration(*rate)
+
+				sem := make(chan struct{}, *maxInFlight)
+
+				//prepare message before starting the batch
+				m_all := make([][]byte, 100)
+				for i := range m_all {
+					m_all[i] = make([]byte, nm)
+					for k := range m_all[i] {
+						m_all[i][k] = byte('A' + rand.Intn(26))
+					}
+				}
+				defer wg.Done()
+				<-startPublishers
+				end := time.Now().Add(time.Duration(*maxtime) * time.Second)
+				next := time.Now()
+
+				for {
+					now := time.Now()
+					if now.After(end) {
+						tracetest.Mark(time.Now().UnixNano(), 43, cid, 0) //PublishSkipped - shows how many were late
+						break
+					}
+					if now.Before(next) {
+						time.Sleep(next.Sub(now))
+					} else {
+						next = now
+					}
+					scheduled := next //keeps track of when the message was scheduled
+					next = next.Add(period)
+					select {
+					case sem <- struct{}{}:
+						//pick a random message
+						m := m_all[rand.Intn(len(m_all))]
+						// log.Println("Remaining:", len(sem))
+						//got the token, can publish
+						ts := time.Now().UnixNano()
+						tracetest.Mark(ts, 0, cid, 0) //PublishFired
+						go func(msg []byte) {
+							defer func() { <-sem }()
+							t := client.Publish("pizza/ciao", byte(*qos), false, msg)
+
+							ok := t.WaitTimeout(1 * time.Second) // true = regularly finished before 1s, false = timed out
+							if ok {
+								if err := t.Error(); err != nil {
+									//error, whatever
+								} else {
+									// count success
+								}
+							} else {
+								tracetest.Mark(time.Now().UnixNano(), 44, cid, 0) //PublishFailedAtBroker
+							}
+						}(m)
+					default:
+						// runtime.GC()
+						// log.Println("Queuing - ", len(sem))
+						//too many pending, drop
+						tracetest.Mark(scheduled.UnixNano(), 42, cid, 0) //PublishDropped
+					}
+				}
+			}(p, *rate, *message)
+		}
 	}
 
 	//spawn subscribers
@@ -202,11 +283,14 @@ func main() {
 	for i := 0; i < *subscribers; i++ {
 		log.Println("spawning subscriber", i)
 
-		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("s%d", i))
+		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("s%d", i)).SetAsyncSignatureValidation(*async)
+		if *tlsFlag {
+			opts.SetTLSConfig(&tls.Config{RootCAs: pool})
+		}
 		opts.SetDefaultPublishHandler(f)
 		opts.SetPingTimeout(1 * time.Second)
 		if *chk {
-			opts.SetSecretKey(genSecretKey())
+			opts.SetSecretKey(genSecretKey(*scheme))
 		}
 		s := mqtt.NewClient(opts)
 		if token := s.Connect(); token.Wait() && token.Error() != nil {

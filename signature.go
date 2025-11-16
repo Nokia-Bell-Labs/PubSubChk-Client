@@ -63,7 +63,7 @@ func Update(c Clock, latest uint16) (Clock, bool) {
 
 	if delta >= clockThreshold { //if everything falls out of the mask, check if everything received
 		outcome := m != (1<<clockThreshold - 1)
-		log.Println("Clock too advanced. Advancing base from", b, "to", latest, "missed messages?", outcome)
+		// log.Println("Clock too advanced. Advancing base from", b, "to", latest, "missed messages?", outcome)
 		return pack(latest, 1), outcome
 	}
 	expiring := (m >> (clockThreshold - delta)) & ((1 << delta) - 1)
@@ -231,7 +231,7 @@ func ValidatePublish(message *packets.PublishPacket, client *client) bool {
 			// tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(message.MessageID))
 			// m = messageFromPublish(message, ackChkFunc(ackInChan, client.persist, message, signature))
 		} else {
-			log.Println("WARNING: Inconsistent clocks! ACK not sent")
+			// log.Println("WARNING: Inconsistent clocks! ACK not sent")
 			tracetest.Mark(time.Now().UnixNano(), PublishClockChkDone, client.options.ClientID, uint64(message.MessageID))
 			return false
 			// m = messageFromPublish(message, ackChkFunc(nil, nil, nil, nil))

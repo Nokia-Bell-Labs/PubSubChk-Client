@@ -615,8 +615,8 @@ func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.Pub
 	return func() {
 		switch packet.Qos {
 		case 1:
-			log.Println("Async? ", client.options.AsyncSignatureValidation)
-			log.Println("Time:", time.Now().UnixNano())
+			// log.Println("Async? ", client.options.AsyncSignatureValidation)
+			// log.Println("Time:", time.Now().UnixNano())
 			if !client.options.AsyncSignatureValidation {
 				result := ValidatePublish(packet, client)
 				if !result {
@@ -624,16 +624,18 @@ func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.Pub
 					return
 				}
 			}
+			tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(packet.MessageID))
 			pubAckPayload := append(packet.Payload, encodeUint16(packet.Clock)...)
 			// log.Println("PubAck payload:", pubAckPayload)
 			sig := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
+			tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(packet.MessageID))
 			pa := packets.NewControlPacket(packets.Puback).(*packets.PubackPacket)
 			pa.MessageID = packet.MessageID
 			pa.Signature = sig
 			DEBUG.Println(NET, "putting puback msg on obound")
 			persistOutbound(persist, pa)
 			oboundP <- &PacketAndToken{p: pa, t: nil}
-			log.Println("Ack sent, time:", time.Now().UnixNano())
+			// log.Println("Ack sent, time:", time.Now().UnixNano())
 			tracetest.Mark(time.Now().UnixNano(), PubAckSent, client.options.ClientID, uint64(packet.MessageID))
 			DEBUG.Println(NET, "done putting puback msg on obound")
 			if client.options.AsyncSignatureValidation {

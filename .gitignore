@@ -48,3 +48,5 @@ cmd/stdinpub/stdinpub
 cmd/stdoutsub/stdoutsub
 cmd/subchk/*/
 main
+cert.pem
+key.pem

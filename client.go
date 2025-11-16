@@ -918,7 +918,7 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 		v, _ := c.lastClocks.LoadOrStore(topic, &atomic.Uint32{})
 		clock := v.(*atomic.Uint32)
 		newClock := clock.Add(1)
-		log.Println("New clock value for topic", topic, "is", newClock)
+		// log.Println("New clock value for topic", topic, "is", newClock)
 		pub.Clock = uint16(newClock)
 
 		data := append(append(pub.Payload, pub.PublicKey...), encodeUint16(pub.Clock)...)

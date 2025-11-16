@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -115,3 +116,97 @@ func Stop(path string) {
 
 // Dropped returns the number of events discarded.
 func Dropped() uint64 { return dropped.Load() }
+
+var (
+	memStarted atomic.Int32
+	memStopCh  chan struct{}
+	memDone    chan struct{}
+)
+
+// StartMemLog creates/overwrites a mem log file and starts periodic sampling.
+// Call once per process (publisher OR subscriber).
+func StartMemLog(path string, interval time.Duration) error {
+	if !memStarted.CompareAndSwap(0, 1) {
+		// already started
+		return nil
+	}
+
+	f, err := os.Create(path)
+	if err != nil {
+		memStarted.Store(0)
+		return err
+	}
+	log.Println("mem log file:", f.Name())
+
+	bw := bufio.NewWriterSize(f, 10<<20)
+	memStopCh = make(chan struct{})
+	memDone = make(chan struct{})
+
+	// Write header immediately and flush
+	header := make([]byte, 4+8)
+	copy(header[0:4], []byte("MEM1"))
+	binary.LittleEndian.PutUint64(header[4:12], uint64(time.Now().UnixNano()))
+
+	if _, err := bw.Write(header); err != nil {
+		_ = f.Close()
+		memStarted.Store(0)
+		return err
+	}
+
+	// Flush header immediately so file isn't empty
+	if err := bw.Flush(); err != nil {
+		_ = f.Close()
+		memStarted.Store(0)
+		return err
+	}
+
+	t0 := time.Now()
+
+	go func() {
+		defer close(memDone)
+		defer bw.Flush()
+		defer f.Close()
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		// record: tsNS (int64) + HeapAlloc + HeapObjects + Sys
+		rec := make([]byte, 8+8+8+8)
+
+		for {
+			select {
+			case <-ticker.C:
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+
+				tsNS := time.Since(t0).Nanoseconds()
+				binary.LittleEndian.PutUint64(rec[0:8], uint64(tsNS))
+				binary.LittleEndian.PutUint64(rec[8:16], ms.HeapAlloc)
+				binary.LittleEndian.PutUint64(rec[16:24], ms.HeapObjects)
+				binary.LittleEndian.PutUint64(rec[24:32], ms.Sys)
+				_, _ = bw.Write(rec)
+
+			case <-memStopCh:
+				_ = bw.Flush()
+				return
+			}
+		}
+
+	}()
+
+	return nil
+}
+
+// StopMemLog stops sampling, waits for flush/close, then converts to CSV.
+func StopMemLog(path string) {
+	if memStarted.CompareAndSwap(1, 0) {
+		// signal goroutine to exit
+		close(memStopCh)
+		// wait for it to flush & close the file
+		<-memDone
+
+		if err := bintocsv.ConvertMemLog(path, path+".csv"); err != nil {
+			log.Printf("Error converting mem log to CSV: %v", err)
+		}
+	}
+}

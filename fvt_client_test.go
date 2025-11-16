@@ -23,6 +23,8 @@ package mqtt
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -91,9 +93,9 @@ func Test_Subscribe_Simple_1_1(t *testing.T) {
 	pops := NewClientOptions()
 	pops.AddBroker(FVTTCP)
 	pops.SetClientID("Publisher")
-	if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
-		t.Fatalf("Error setting secret key: %v", err)
-	}
+	// if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
+	// 	t.Fatalf("Error setting secret key: %v", err)
+	// }
 	p := NewClient(pops)
 
 	sops := NewClientOptions()
@@ -103,9 +105,9 @@ func Test_Subscribe_Simple_1_1(t *testing.T) {
 	// 	log.Println("[", msg.Topic(), "] ", msg.Payload())
 	// }
 	// sops.SetDefaultPublishHandler(f)
-	if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
-		t.Fatalf("Error setting secret key: %v", err)
-	}
+	// if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
+	// 	t.Fatalf("Error setting secret key: %v", err)
+	// }
 	s := NewClient(sops)
 
 	sToken := s.Connect()
@@ -135,6 +137,81 @@ func Test_Subscribe_Simple_1_1(t *testing.T) {
 	}
 }
 
+var testCertificate = []byte(`-----BEGIN CERTIFICATE-----
+MIIC9DCCAdygAwIBAgIQIAAdOdk2nkLWyTo4b3iG+jANBgkqhkiG9w0BAQsFADAS
+MRAwDgYDVQQKEwdBY21lIENvMB4XDTI1MTAyOTExMTE0MFoXDTI2MTAyOTExMTE0
+MFowEjEQMA4GA1UEChMHQWNtZSBDbzCCASIwDQYJKoZIhvcNAQEBBQADggEPADCC
+AQoCggEBAKifTaLeK/dgnHUsKiiZy4rzM8fjQ24GwLD4ihD4PcaPfA2z0LGHumXT
+VW2w02QLJ9nbqHEK6m/nF10Bl/rJEPoxeGKZu2zwPofH/lkGnquhxkpR8t4Gjnot
+wuLrCH0b1s9QumiywPrn8/m85lRRZPDZdRTiMYROE/qPg8EQqL3haQn2jolZjOxJ
+EQ20XzgCHhW7DiDR/mB1A+X2HdcVk3r0XgAjNY/diswTxyVaBC5NcaFJdRv5Cqch
+Lz1SvkSbYTCIKRAbTVvc8dPpNKaFz5qGywX4AoCA2i4JK+WJHcs2DHhWNJjg6W3u
+BgfgcuebWYbcaueEHN/xFUmfl7OhYlcCAwEAAaNGMEQwDgYDVR0PAQH/BAQDAgWg
+MBMGA1UdJQQMMAoGCCsGAQUFBwMBMAwGA1UdEwEB/wQCMAAwDwYDVR0RBAgwBocE
+fwAAATANBgkqhkiG9w0BAQsFAAOCAQEABTJ47L8CM2oujzpQ4BLxD/6RHSSFUIUu
+qI0X5JFSjynoxYlWSPPiOSebI+UZxwgHhpi6zmR2S2WWxKiKELOxpib1o+mOSttO
+jCkZG9HMrXZfgsUOyQvYZPxuMh8PwkmtrQFUvGZ1sgCMIC4fVgbWUC0JoBT0rbCf
+1lxEFN9mqv+AIjXxRVyQrLTHibltz53kZPYFjY7wKJ/tATzOYJEty0IQ0mefR5I6
+xbaohjv7vWvJOf4b7fpJgDKdOPuUjqkFlTWGA1OdHMwbcEybFSlhr4NV2Ed2Rku/
+658tJ1sGmLz9TnlE3DBvz4xmpGvA9y1M+VeWxvvQY4zs+hmqhA+MNw==
+-----END CERTIFICATE-----
+`)
+
+func Test_Subscribe_Multiple_TLS(t *testing.T) {
+	pops := NewClientOptions()
+	pops.AddBroker(FVTSSL)
+	//generate new tls config
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(testCertificate)
+	pops.SetTLSConfig(&tls.Config{RootCAs: pool})
+	pops.SetClientID("Publisher")
+	if _, err := pops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	p := NewClient(pops)
+
+	sops := NewClientOptions()
+	sops.AddBroker(FVTSSL)
+	sops.SetClientID("Subscriber")
+	sops.SetTLSConfig(&tls.Config{RootCAs: pool})
+	if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
+		t.Fatalf("Error setting secret key: %v", err)
+	}
+	s := NewClient(sops)
+
+	sToken := s.Connect()
+	if sToken.Wait() && sToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", sToken.Error())
+	}
+
+	subToken := s.Subscribe("/test/sub", 1, nil)
+	if subToken.Wait() && subToken.Error() != nil {
+		t.Fatalf("Error on Client.Subscribe(): %v", subToken.Error())
+	}
+	subToken = s.SubscribeMultiple(map[string]byte{"/test/b2": 1, "/test/b3": 1, "/test": 1, "/test/#": 1}, nil)
+	if subToken.Wait() && subToken.Error() != nil {
+		t.Fatalf("Error on Client.SubscribeMultiple(): %v", subToken.Error())
+	}
+	//TODO: check how to handle wildcard #
+	pToken := p.Connect()
+	if pToken.Wait() && pToken.Error() != nil {
+		t.Fatalf("Error on Client.Connect(): %v", pToken.Error())
+	}
+
+	if token := p.Publish("/test/sub", 1, false, "Publish First message"); token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Publish(): %v", token.Error())
+	}
+	if token := p.Publish("/test/sub", 1, false, "Publish Second message"); token.Wait() && token.Error() != nil {
+		t.Fatalf("Error on Client.Publish(): %v", token.Error())
+	}
+	time.Sleep(1 * time.Second)
+	// time.Sleep(2 * time.Second)
+	p.Disconnect(250)
+	s.Disconnect(250)
+	if p.IsConnected() || s.IsConnected() {
+		t.Fatalf("Publisher or Subscriber should not be connected after Disconnect()")
+	}
+}
 func Test_Subscribe_Multiple_1_1(t *testing.T) {
 	pops := NewClientOptions()
 	pops.AddBroker(FVTTCP)

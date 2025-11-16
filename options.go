@@ -245,7 +245,6 @@ func (o *ClientOptions) SetSecretKey(secretKey []byte) (*ClientOptions, error) {
 	o.ChkSeparator = "proofproof"
 	o.ChkScheme = DST
 	o.PoP = new(SignatureMinSig).Sign(o.SecretKey, o.PublicKey, []byte(DST)).Compress()
-
 	if !new(SignatureMinSig).VerifyCompressed(o.PoP, true, o.PublicKey, true, o.PublicKey, []byte(o.ChkScheme)) {
 		log.Println("Failed to verify PoP signature")
 		o.SecretKey = nil

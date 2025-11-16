@@ -302,10 +302,10 @@ func checkClocks(publishersMap map[PublicKey]clocksVector, compPublicKey []byte,
 
 	state := localClocks[topic]
 	// log.Printf("Known Publisher Clock: %d, Base: %d, Mask: %08b", clock, base(state), mask(state))
-	prevState := state
+	_ = state
 	state, missed := Update(state, clock)
 	if missed {
-		log.Printf("ERROR: missed clocks (previous clock=%d, incoming=%d)\n", base(prevState), clock)
+		// log.Printf("ERROR: missed clocks (previous clock=%d, incoming=%d)\n", base(prevState), clock)
 		localClocks[topic] = state
 		return false
 	}

@@ -103,6 +103,68 @@ var Codes = map[uint32]string{
 	PublishSkipped:                      "PublishSkipped",
 }
 
+// ConvertMemLog converts a binary memory log file to CSV format.
+func ConvertMemLog(in string, out string) error {
+	inf, err := os.Open(in)
+	if err != nil {
+		return fmt.Errorf("open input: %w", err)
+	}
+	defer inf.Close()
+
+	var w io.Writer = os.Stdout
+	if out != "" {
+		of, err := os.Create(out)
+		if err != nil {
+			return fmt.Errorf("create output: %w", err)
+		}
+		defer of.Close()
+		w = of
+	}
+	bw := bufio.NewWriterSize(w, 1<<20)
+	defer bw.Flush()
+
+	r := bufio.NewReaderSize(inf, 1<<20)
+
+	// Read & validate header (12 bytes: magic + timestamp)
+	header := make([]byte, 12)
+	if _, err := io.ReadFull(r, header); err != nil {
+		return fmt.Errorf("reading header: %w", err)
+	}
+	if string(header[:4]) != "MEM1" {
+		return fmt.Errorf("bad magic: %q (expected MEM1)", header[:4])
+	}
+
+	t0 := int64(binary.LittleEndian.Uint64(header[4:12]))
+
+	// CSV header
+	fmt.Fprintln(bw, "timestamp_ns,elapsed_ns,heap_alloc_bytes,heap_objects,sys_bytes")
+
+	// Each record is 32 bytes: tsNS(8) + HeapAlloc(8) + HeapObjects(8) + Sys(8)
+	rec := make([]byte, 32)
+	for {
+		_, err := io.ReadFull(r, rec)
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read record: %w", err)
+		}
+
+		elapsedNS := int64(binary.LittleEndian.Uint64(rec[0:8]))
+		heapAlloc := binary.LittleEndian.Uint64(rec[8:16])
+		heapObjects := binary.LittleEndian.Uint64(rec[16:24])
+		sys := binary.LittleEndian.Uint64(rec[24:32])
+
+		// Calculate absolute timestamp
+		absTimestamp := t0 + elapsedNS
+
+		fmt.Fprintf(bw, "%d,%d,%d,%d,%d\n",
+			absTimestamp, elapsedNS, heapAlloc, heapObjects, sys)
+	}
+
+	return nil
+}
+
 func Convert(in string, out string) error {
 	inf, err := os.Open(in)
 	if err != nil {
@@ -129,7 +191,7 @@ func Convert(in string, out string) error {
 	if _, err := io.ReadFull(r, header); err != nil {
 		log.Fatalf("reading header: %v", err)
 	}
-	if string(header[:4]) != "TRCE" {
+	if string(header[:4]) != "TRCE" && string(header[:4]) != "MEM1" {
 		log.Fatalf("bad magic: %q", header[:4])
 	}
 	// t0 := int64(binary.LittleEndian.Uint64(header[8:16]))

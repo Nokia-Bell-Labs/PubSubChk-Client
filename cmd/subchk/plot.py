@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import glob
 import os
 from pathlib import Path
+import json
 def load(path):
     """
     Always pass a CSV path.
@@ -491,9 +492,11 @@ def compute_baseline(df):
 
 def compute_metrics_2(df):
     """
-    Returns two lists (in milliseconds):
-      - chk_publish_latency_full:  PublishStarted → PubAckSent
-      - chk_publish_latency_nocrypto: (PublishStarted → PubAckSent) minus (PublishRecvChkMetadataStarted → PublishClockChkDone)
+    Returns two tuples (in milliseconds):
+      - chk_publish_latency_full:  (PublishStarted → PubAckSent, x_vals)
+      - chk_publish_latency_crypto: ((PublishChkMetadataGenerationStarted → PublishChkMetadataGenerationDone) 
+                                     + (PublishRecvChkMetadataStarted → PublishSigValidationDone) 
+                                     + (PubAckSigGenStarted → PubAckSigGenDone), x_vals)
     Behavior matches the original function:
       * Uses the FIRST occurrence of each reason per message (arg)
       * Skips arg == 0
@@ -503,8 +506,12 @@ def compute_metrics_2(df):
     needed = [
         "PublishStarted",
         "PubAckSent",
+        "PublishChkMetadataGenerationStarted",
+        "PublishChkMetadataGenerationDone",
         "PublishRecvChkMetadataStarted",
-        "PublishClockChkDone",
+        "PublishSigValidationDone",
+        "PubAckSigGenStarted",
+        "PubAckSigGenDone",
     ]
     sub = df.loc[df["reason"].isin(needed), ["arg", "reason", "timestamp"]].copy()
 
@@ -519,7 +526,7 @@ def compute_metrics_2(df):
     sub = sub[sub["arg"] != 0]
 
     if sub.empty:
-        return [], []
+        return ([], []), ([], [])
 
     # Make 'reason' categorical to reduce memory & ensure a fixed column order
     sub["reason"] = pd.Categorical(sub["reason"], categories=needed, ordered=False)
@@ -533,23 +540,37 @@ def compute_metrics_2(df):
     ).reindex(columns=needed)
 
     # Extract the columns as Series (may contain NaN where missing)
-    t_ps   = wide["PublishStarted"]
-    t_pa   = wide["PubAckSent"]
-    t_meta = wide["PublishRecvChkMetadataStarted"]
-    t_clk  = wide["PublishClockChkDone"]
+    t_ps = wide["PublishStarted"]
+    t_pa = wide["PubAckSent"]
+    t_meta_start = wide["PublishChkMetadataGenerationStarted"]
+    t_meta_done = wide["PublishChkMetadataGenerationDone"]
+    t_recv_meta_start = wide["PublishRecvChkMetadataStarted"]
+    t_sig_valid_done = wide["PublishSigValidationDone"]
+    t_puback_sig_start = wide["PubAckSigGenStarted"]
+    t_puback_sig_done = wide["PubAckSigGenDone"]
+
+    
 
     # Full latency (ns)
     full_ns = t_pa - t_ps
-    # Reduced latency (ns): subtract receiver internal processing
-    reduced_ns = full_ns - (t_clk - t_meta)
+    # Crypto latency (ns): sum of three crypto operations
+    crypto1 = t_meta_done - t_meta_start
+    crypto2 = t_sig_valid_done - t_recv_meta_start
+    crypto3 = t_puback_sig_done - t_puback_sig_start
+    crypto1 = crypto1.fillna(0)
+    crypto2 = crypto2.fillna(0)
+    crypto3 = crypto3.fillna(0)
+    crypto_ns = crypto1 + crypto2 + crypto3
+
 
     # Keep only complete rows for each metric
     full_ms = (full_ns.dropna() / 1_000_000.0).to_numpy()
-    reduced_ms = (reduced_ns.dropna() / 1_000_000.0).to_numpy()
+    crypto_ms = (crypto_ns.dropna() / 1_000_000.0).to_numpy()
 
     x_full = list(range(len(full_ms)))
-    x_reduced = list(range(len(reduced_ms)))
-    return (full_ms.tolist(), x_full), (reduced_ms.tolist(), x_reduced)
+    x_crypto = list(range(len(crypto_ms)))
+    
+    return (full_ms.tolist(), x_full), (crypto_ms.tolist(), x_crypto)
 
 
 
@@ -899,11 +920,197 @@ def plot_publish_ticker(folder, rate=5000):
                 drops.append([[]])
                 print(f"Error loading {size}, {chk}, 10000: {e.args}")
         plot_ticker(list(metrics.values()), list(metrics.keys()), rate, f"ticker distance chk={chk}", drops=drops, window=500)
+
+def latency_barplots(folder):
+    rows = []
+    for file in glob.glob(os.path.join(folder, "*")+".csv"):
+        # Use os.path.basename to get just the filename (cross-platform)
+        filename = os.path.basename(file).replace(".bin.csv", "").replace(".csv", "")
+        
+        # Split by underscore and extract properties
+        parts = filename.split("_")
+        
+        if "trace_chk" in filename:
+            # trace_chk_1_1_10000_150_1
+            properties = parts[2:]  # skip "trace" and "chk"
+        else:
+            # trace_1_1_10000_150_1
+            properties = parts[1:]  # skip "trace"
+        
+        if len(properties) < 5:
+            continue
+        
+        row = {
+            "filename": file,
+            "chk": "chk" in filename,
+            "n_pub": properties[0],
+            "n_sub": properties[1],
+            "msg_size": properties[2],
+            "batch_size": properties[3],
+            "iterations": properties[4]
+        }
+        rows.append(row)
+    
+    files = pd.DataFrame(rows)
+    print("Files found:", files)
+
+    # Apply your existing filter
+    filtered = files[(files["iterations"] == "1") & (files["msg_size"] == "10000") & (files["batch_size"] == "150")]
+    print("Filtered files:", filtered)
+    
+    # Separate CHK and vanilla files
+    chk_files = filtered[filtered["chk"] == True]
+    vanilla_files = filtered[filtered["chk"] == False]
+    #TEMP SECTION
+    chk_skipsig_data = []
+    # Change this line:
+    for file in [os.path.join("skipsig", "trace_chk_1_1_10000_150_1.bin.csv")]:  # Use os.path.join
+        filename = os.path.basename(file).replace(".bin.csv", "").replace(".csv", "")
+        parts = filename.split("_")
+        if "trace_chk" in filename:
+            properties = parts[2:]  # skip "trace" and "chk"
+        else:
+            properties = parts[1:]  # skip "trace"
+        if len(properties) >= 5:
+            chk_skipsig_data.append({
+                "filename": file,
+                "chk": "chk" in filename,
+                "n_pub": properties[0],
+                "n_sub": properties[1],
+                "msg_size": properties[2],
+                "batch_size": properties[3],
+                "iterations": properties[4]
+            })
+
+    chk_skipsig_files = pd.DataFrame(chk_skipsig_data)
+    #TEMP END
+
+    # Calculate e2e latencies for CHK
+    chk_latencies = []
+    chk_crypto_latencies = []
+    for _, f in chk_files.iterrows():
+        print("Processing CHK file:", f['filename'])
+        try:
+            df = load(f['filename'])
+            (full, crypto) = compute_metrics_2(df)
+            chk_latencies.extend(full[0])
+            chk_crypto_latencies.extend(crypto[0])
+        except Exception as e:
+            print(f"Error loading CHK file {f['filename']}: {e}")
+    
+    # Calculate e2e latencies for Vanilla
+    vanilla_latencies = []
+    for _, f in vanilla_files.iterrows():
+        print("Processing Vanilla file:", f['filename'])
+        try:
+            df = load(f['filename'])
+            (full, crypto) = compute_metrics_2(df)
+            vanilla_latencies.extend(full[0])
+        except Exception as e:
+            print(f"Error loading Vanilla file {f['filename']}: {e}")
+    
+    # Calculate e2e latencies for CHK skip sig
+    chk_skipsig_latencies = []
+    chk_skipsig_crypto_latencies = []
+    for _, f in chk_skipsig_files.iterrows():
+        print("Processing CHK skip sig file:", f['filename'])
+        try:
+            df = load(f['filename'])
+            (full, crypto) = compute_metrics_2(df)
+            chk_skipsig_latencies.extend(full[0])
+            chk_skipsig_crypto_latencies.extend(crypto[0])
+            print(chk_skipsig_crypto_latencies)
+        except Exception as e:
+            print(f"Error loading CHK skip sig file {f['filename']}: {e}")
+
+    # Calculate means
+    chk_mean = np.mean(chk_latencies) if chk_latencies else 0
+    vanilla_mean = np.mean(vanilla_latencies) if vanilla_latencies else 0
+    chk_crypto_mean = np.mean(chk_crypto_latencies) if chk_crypto_latencies else 0
+    chk_skipsig_mean = np.mean(chk_skipsig_latencies) if chk_skipsig_latencies else 0
+    chk_skipsig_crypto_mean = np.mean(chk_skipsig_crypto_latencies) if chk_skipsig_crypto_latencies else 0
+    mqtt_df = json.load(open(folder+"/mqtti_perf.json"))
+    jedi_df = json.load(open(folder+"/jedi_perf.json"))
+    jedi_cached_df = json.load(open(folder+"/jedi_cached_perf.json"))
+    print(f"CHK mean latency: {chk_mean:.2f} ms")
+    print(f"Vanilla mean latency: {vanilla_mean:.2f} ms")
+    print(f"CHK crypto mean latency: {chk_crypto_mean:.2f} ms")
+    print(f"CHK skip sig mean latency: {chk_skipsig_mean:.2f} ms")
+    print(f"CHK skip sig crypto mean latency: {chk_skipsig_crypto_mean:.2f} ms")
+
+    # --- Plotting ---
+    fig, ax = plt.subplots(figsize=(10, 6))
+
+    labels = [
+        'Vanilla MQTT', 
+        'Vanilla MQTT+TLS', 
+        'MQTT-Chk (protocol includes ALL broker ops)', 
+        'JEDI', 
+        'JEDI (optimal)', 
+        'MQTT-I', 
+        'MQTT-I (round end)', 
+        # 'MQTT-Chk-SOTA-Sig', 
+        'MQTT-Chk-Async-Valid'
+    ]
+        # Protocol overhead (base layer)
+    protocol_overhead = [
+        vanilla_mean,           # Vanilla MQTT
+        vanilla_mean,           # Vanilla MQTT+TLS
+        chk_mean-chk_crypto_mean,           # MQTT-Chk (protocol part)
+        jedi_df["communication"]["mean_us"] / 1000.0,           # JEDI (asm)
+        jedi_cached_df["communication"]["mean_us"] / 1000.0,           # JEDI (no asm)
+        (mqtt_df["normal_rounds"]['communication']['mean_us'] / 1000.0),  # MQTT-I
+        (mqtt_df["signature_rounds"]['communication']['mean_us'] / 1000.0),  # MQTT-I (round end)
+        # 0,           # MQTT-Chk-SOTA-Sig
+        chk_skipsig_mean-chk_skipsig_crypto_mean,           # MQTT-Chk-Async-Valid
+    ]
+
+    # Crypto operations overhead (stacked on top)
+    crypto_overhead = [
+        0.0,                    # Vanilla MQTT (no crypto)
+        0.0,                    # Vanilla MQTT+TLS (placeholder - set to 0 or add TLS overhead)
+        chk_crypto_mean,  # MQTT-Chk crypto overhead
+        jedi_df["crypto"]["mean_us"] / 1000.0,                  # JEDI (asm)
+        jedi_cached_df["crypto"]["mean_us"] / 1000.0,                  # JEDI (no asm)
+        (mqtt_df["normal_rounds"]['publisher_crypto']['mean_us'] / 1000.0)+(mqtt_df['normal_rounds']['subscriber_crypto']['mean_us'] / 1000.0),  # MQTT-I
+        (mqtt_df["signature_rounds"]['publisher_crypto']['mean_us'] / 1000.0)+(mqtt_df['signature_rounds']['subscriber_crypto']['mean_us'] / 1000.0),  # MQTT-I (round end)
+        # 0.0,                    # MQTT-Chk-SOTA-Sig (placeholder)
+        chk_skipsig_crypto_mean,  # MQTT-Chk-Async-Valid
+    ]
+    
+    x = np.arange(len(labels))
+    width = 0.6
+    
+    # Create stacked bars
+    bar1 = ax.bar(x, protocol_overhead, width, label='Protocol Overhead', color='lightblue')
+    bar2 = ax.bar(x, crypto_overhead, width, bottom=protocol_overhead, label='Crypto Ops', color='coral')
+    
+    # Add total value labels on top of stacked bars
+    totals = [p + c for p, c in zip(protocol_overhead, crypto_overhead)]
+    for i, (b1, b2, total) in enumerate(zip(bar1, bar2, totals)):
+        height = b1.get_height() + b2.get_height()
+        ax.text(b1.get_x() + b1.get_width()/2., height,
+                f'{total:.2f}ms',
+                ha='center', va='bottom', fontsize=9)
+    
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=45, ha='right')
+    ax.set_ylabel("Latency (ms)")
+    ax.set_xlabel("Protocol")
+    ax.set_title("PUBLISH e2e Latency Comparisons (10KB, 150 msg/s)")
+    ax.legend(loc='upper left')
+    ax.grid(axis='y', alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig(f"latency_barplot_stacked_comparison.pdf", format="pdf", bbox_inches="tight")
+    plt.show()
 if __name__ == "__main__":
     # gc_latency_comparisons(625) #this works ok
-    for r in [50, 100, 500, 1000, 5000, 10000]:
-        plot_publish_ticker("lower_backpressure_threshold", rate=r) #works ok
+    # for r in [50, 100, 500, 1000, 5000, 10000]:
+    #     plot_publish_ticker("lower_backpressure_threshold", rate=r) #works ok
     #chk_latency_timeseries() # works ok
     #chk_offered_achieved_throughput() #works ok
+    latency_barplots("latency_comparisons")
+
     # main()
     # latencies_test()
