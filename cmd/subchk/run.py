@@ -123,25 +123,33 @@ def monitor_cpu_timeseries(procs_roles, csv_path, interval_sec=0.5):
 
 
 def testbench():
-    n_pubs = 1
-    n_subs = 1
-    #message_counts = [1000, 10000, 100000, 1000000]
-    message_counts = [1000]
-    chk_values = ["true"]#, "false"]
+    # Define asymmetric pub/sub combinations
+    # Either: 1 pub with varying subs, or 1 sub with varying pubs
+    pub_sub_configs = [
+        (1, 1),   # 1 pub, 1 sub
+        (1, 5),   # 1 pub, 5 subs
+        (1, 10),  # 1 pub, 10 subs
+        (5, 1),   # 5 pubs, 1 sub
+        (10, 1),  # 10 pubs, 1 sub
+    ]
+    
+    message_counts = [1000, 10000, 100000, 1000000]
+    #message_counts = [1000]
+    chk_values = ["true", "false"]
     # chk_values = ["false"]
-    # rates = [10, 50, 100, 500, 1000, 5000, 10000]
-    rates=[50]
-    ex_time = 10
+    rates = [10, 50, 100, 500, 1000, 5000, 10000]
+    # rates=[50]
+    ex_time = 80
     results = []
-    experiment_name = "testing"
+    experiment_name = "1711_memory_cpu_test"
     base_dir = f"cmd/subchk/{experiment_name}"
 
     if not os.path.exists(base_dir):
         os.makedirs(base_dir)
-    
-    for message_count, chk in itertools.product(message_counts, chk_values):
+        
+    for (n_pubs, n_subs), message_count, chk in itertools.product(pub_sub_configs, message_counts, chk_values):
         print(f"\n{'='*60}")
-        print(f"Testing: message_count={message_count}, chk={chk}")
+        print(f"Testing: n_pubs={n_pubs}, n_subs={n_subs}, message_count={message_count}, chk={chk}")
         print(f"{'='*60}")
         
         for rate in rates:
@@ -153,7 +161,8 @@ def testbench():
                     ["../PubSubChk-Server/main", 
                      "-out", f"cmd/subchk/{experiment_name}/broker_", 
                      "-chk="+chk,
-                     "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}"],
+                     "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}",
+                     "-memfilename", f"_mem_{n_pubs}_{n_subs}_{message_count}_{rate}"],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
                 )
             except subprocess.CalledProcessError as e:

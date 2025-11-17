@@ -280,7 +280,7 @@ func Test_Subscribe_Multiple_N(t *testing.T) {
 	sops := NewClientOptions()
 	sops.AddBroker(FVTTCP)
 	sops.SetClientID("Subscriber")
-	// sops.SetAsyncSignatureValidation(true)
+	sops.SetAsyncSignatureValidation(true)
 	if _, err := sops.SetSecretKey(genSecretKey()); err != nil {
 		t.Fatalf("Error setting secret key: %v", err)
 	}

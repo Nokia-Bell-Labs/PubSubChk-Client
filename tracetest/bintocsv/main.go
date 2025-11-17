@@ -51,6 +51,7 @@ const (
 	SubscribeFetchMetadataStarted       uint32 = 39
 	SubscribeFetchMetadataDone          uint32 = 40
 	PublishRecvChkMetadataStarted       uint32 = 41
+	PublishRecvChkMetadataDone          uint32 = 44
 	PublishFired                        uint32 = 0
 	PublishDropped                      uint32 = 42
 	PublishSkipped                      uint32 = 43
@@ -101,6 +102,7 @@ var Codes = map[uint32]string{
 	PublishFired:                        "PublishFired",
 	PublishDropped:                      "PublishDropped",
 	PublishSkipped:                      "PublishSkipped",
+	PublishRecvChkMetadataDone:          "PublishRecvChkMetadataDone",
 }
 
 // ConvertMemLog converts a binary memory log file to CSV format.
