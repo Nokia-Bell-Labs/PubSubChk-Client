@@ -124,261 +124,283 @@ def monitor_cpu_timeseries(procs_roles, csv_path, interval_sec=0.5):
 
 def testbench():
     # Define asymmetric pub/sub combinations
-    # Either: 1 pub with varying subs, or 1 sub with varying pubs
     pub_sub_configs = [
-        (1, 1),   # 1 pub, 1 sub
         (1, 5),   # 1 pub, 5 subs
         (1, 10),  # 1 pub, 10 subs
+        (1, 20),  # 1 pub, 20 subs
         (5, 1),   # 5 pubs, 1 sub
         (10, 1),  # 10 pubs, 1 sub
+        (20, 1),  # 20 pubs, 1 sub
+        (1, 1),   # 1 pub, 1 sub
     ]
     
-    message_counts = [1000, 10000, 100000, 1000000]
-    #message_counts = [1000]
+    #message_counts = [1000, 10000, 100000, 1000000]
+    message_counts = [1000]
     chk_values = ["true", "false"]
     # chk_values = ["false"]
-    rates = [10, 50, 100, 500, 1000, 5000, 10000]
-    # rates=[50]
-    ex_time = 80
+    #rates = [10, 50, 100, 500, 1000, 5000, 10000]
+    rates=[50]
+    ex_time = 30
     results = []
-    experiment_name = "1711_memory_cpu_test"
-    base_dir = f"cmd/subchk/{experiment_name}"
+    n_runs = 5
+    
+    for _run in range(n_runs):
+        print(f"\n########## TEST RUN {_run+1}/{n_runs} ##########")
+        experiment_name = "1911_multiproc_run_"+str(_run+1)
+        base_dir = f"cmd/subchk/{experiment_name}"
 
-    if not os.path.exists(base_dir):
-        os.makedirs(base_dir)
-        
-    for (n_pubs, n_subs), message_count, chk in itertools.product(pub_sub_configs, message_counts, chk_values):
-        print(f"\n{'='*60}")
-        print(f"Testing: n_pubs={n_pubs}, n_subs={n_subs}, message_count={message_count}, chk={chk}")
-        print(f"{'='*60}")
-        
-        for rate in rates:
-            print(f"\n→ Testing rate: {rate} msg/s")
+        if not os.path.exists(base_dir):
+            os.makedirs(base_dir)
             
-            # Start broker
-            try:
-                broker_proc = subprocess.Popen(
-                    ["../PubSubChk-Server/main", 
-                     "-out", f"cmd/subchk/{experiment_name}/broker_", 
-                     "-chk="+chk,
-                     "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}",
-                     "-memfilename", f"_mem_{n_pubs}_{n_subs}_{message_count}_{rate}"],
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
-                )
-            except subprocess.CalledProcessError as e:
-                print(f"Broker failed to start: {e}")
-                # results.append((["broker"], "", str(e), e.returncode))
-                continue
+        for (n_pubs, n_subs), message_count, chk in itertools.product(pub_sub_configs, message_counts, chk_values):
+            print(f"\n{'='*60}")
+            print(f"Testing: n_pubs={n_pubs}, n_subs={n_subs}, message_count={message_count}, chk={chk}")
+            print(f"{'='*60}")
             
-            # Wait for broker startup
-            for line in broker_proc.stdout:
-                print("BROKER:", line.strip())  # optional live print
-                if "started" in line or "ready" in line or line.strip():
-                    # First output seen (adjust to your program's startup message)
-                    print("→ Broker started")
-                    break
-
-            # # Run clients
-            # clients_cmd = [
-            #     "go", "run", "--tags=trace", "cmd/subchk/main.go",
-            #     "-qos", "1",
-            #     "-publishers", "1",
-            #     "-subscribers", "1",
-            #     "-message="+str(message_count),
-            #     "-rate", str(rate),
-            #     "-iterations", "1",
-            #     "-chk="+chk,
-            #     "-time", "10",
-            #     "-out", f"{experiment_name}/trace"
-            # ]
-
-            sub_out = f"{experiment_name}/sub"
-            sub_cmd = [
-                "go",
-                "run",
-                "--tags=trace",
-                "cmd/subchk/main.go",
-                "-qos",
-                "1",
-                "-action",
-                "sub",
-                "-publishers",
-                "0",  # ONLY subscriber
-                "-subscribers",
-                str(n_subs),
-                "-message=" + str(message_count),
-                "-rate",
-                str(rate),
-                "-iterations",
-                "1",
-                "-chk=" + chk,
-                "-time",
-                str(ex_time),
-                "-out",
-                sub_out,
-            ]
-            print(f"Running subscriber: {' '.join(sub_cmd)}")
-            try:
-                sub_proc = subprocess.Popen(
-                    sub_cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                )
-            except subprocess.CalledProcessError as e:
-                print(f"  Subscriber failed to start: {e}")
-                # stop broker and skip
+            for rate in rates:
+                print(f"\n→ Testing rate: {rate} msg/s")
+                
+                # Start broker
                 try:
-                    broker_proc.send_signal(signal.SIGINT)
-                except Exception:
-                    broker_proc.terminate()
-                broker_proc.wait(timeout=5)
-                continue
+                    cmd = ["../PubSubChk-Server/main", 
+                        "-out", f"cmd/subchk/{experiment_name}/broker", 
+                        "-chk="+chk,
+                        "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}",
+                        "-memfilename", f"_mem_{n_pubs}_{n_subs}_{message_count}_{rate}"]
+                    print(f"Starting broker: {' '.join(cmd)}")
+                    broker_stdout = open(f"{base_dir}/broker_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    broker_stderr = open(f"{base_dir}/broker_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
 
-            # Give subscriber a moment to connect
-            time.sleep(1.0)
+                    broker_proc = subprocess.Popen(
+                        cmd,
+                        stdout=broker_stdout,
+                        stderr=broker_stderr,
+                        text=True,
+                    )
+                except subprocess.CalledProcessError as e:
+                    print(f"Broker failed to start: {e}")
+                    continue
+                
+                # Wait for broker startup
+                broker_log_path = f"{base_dir}/broker_stdout_{n_pubs}_{n_subs}_{rate}.log"
+                start = time.time()
+                timeout = 10
 
-            # ---------- Start publisher (separate process) ----------
-            pub_out = f"{experiment_name}/pub"
-            pub_cmd = [
-                "go",
-                "run",
-                "--tags=trace",
-                "cmd/subchk/main.go",
-                "-qos",
-                "1",
-                "-action",
-                "pub",
-                "-publishers",
-                str(n_pubs),
-                "-subscribers",
-                "0",  # ONLY publisher
-                "-message=" + str(message_count),
-                "-rate",
-                str(rate),
-                "-iterations",
-                "1",
-                "-chk=" + chk,
-                "-time",
-                str(ex_time),
-                "-out",
-                pub_out,
-            ]
-            print(f"Running publisher: {' '.join(pub_cmd)}")
-
-            try:
-                pub_proc = subprocess.Popen(
-                    pub_cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                )
-            except subprocess.CalledProcessError as e:
-                print("Publisher failed to start:", e)
-                # clean up subscriber & broker
-                try:
-                    sub_proc.send_signal(signal.SIGINT)
-                except Exception:
-                    sub_proc.terminate()
-                sub_proc.wait(timeout=5)
-
-                try:
-                    broker_proc.send_signal(signal.SIGINT)
-                except Exception:
-                    broker_proc.terminate()
-                broker_proc.wait(timeout=5)
-                continue
-
-            # ---------- Start CPU time-series monitor in background ----------
-            cpu_csv = os.path.join(
-                base_dir,
-                f"cpu_{n_pubs}_{n_subs}_{message_count}_{rate}_1.csv",
-            )
-            monitor_thread = threading.Thread(
-                target=monitor_cpu_timeseries,
-                args=(
-                    [
-                        (broker_proc, "broker"),
-                        (sub_proc, "subscriber"),
-                        (pub_proc, "publisher"),
-                    ],
-                    cpu_csv,
-                    0.1,  # sampling interval (seconds)
-                ),
-                daemon=True,
-            )
-            monitor_thread.start()
-            print(f"CPU time-series will be logged to: {cpu_csv}")
-
-
-            # Wait for publisher to finish (this run)
-            pub_stdout, pub_stderr = pub_proc.communicate()
-            results.append((pub_cmd, pub_stdout, pub_stderr, pub_proc.returncode))
-
-            # print(f"Running: {' '.join(clients_cmd)}")
-            # try:
-            #     result = subprocess.run(clients_cmd, capture_output=True, text=True, check=True)
-            #     results.append((clients_cmd, result.stdout, result.stderr, result.returncode))
-            # except subprocess.CalledProcessError as e:
-            #     results.append((clients_cmd, e.stdout, e.stderr, e.returncode))
-            # except subprocess.TimeoutExpired:
-            #     print("→ Client test timed out")
-            #     results.append((clients_cmd, "", "Timeout", -1))
-
-            # Stop broker
-            print("Stopping broker...")
-            try:
-                if os.name == "nt":
-                    # Prefer CTRL_BREAK_EVENT (delivers os.Interrupt to Go)
-                    broker_proc.send_signal(signal.CTRL_BREAK_EVENT)
+                while time.time() - start < timeout:
+                    with open(broker_log_path, "r") as f:
+                        contents = f.read()
+                        if "started" in contents or "ready" in contents:
+                            print("→ Broker started")
+                            break
+                    if broker_proc.poll() is not None:
+                        print("Broker exited early")
+                        break
+                    time.sleep(0.5)
                 else:
-                    broker_proc.send_signal(signal.SIGINT)
-            except (ValueError, OSError) as e:
-                print(f"Signal failed: {e}, using terminate")
-                broker_proc.terminate()
+                    print("Broker did not signal readiness")
+                    continue
 
-            # Wait for clean shutdown
-            try:
-                broker_proc.wait(timeout=5)
-                print("Broker stopped cleanly")
-            except subprocess.TimeoutExpired:
-                print("Force killing broker")
-                broker_proc.kill()
-                broker_proc.wait()
-                print("Broker killed")
-
-            # Wait for CPU monitor to finish (all procs exited)
-            monitor_thread.join(timeout = 2)
-            print("CPU monitoring finished")
-            if monitor_thread.is_alive():
-                print("\n⚠️ CPU monitor did not finish — checking which processes are still running:")
-                for proc, role in [(broker_proc, "broker"), (sub_proc, "subscriber"), (pub_proc, "publisher")]:
+                # Track all processes for CPU monitoring
+                all_procs = [(broker_proc, "broker")]
+                
+                # Track log files to close later
+                log_files = [broker_stdout, broker_stderr]
+                
+                # ---------- Start individual subscribers ----------
+                sub_procs = []
+                for sub_id in range(1, n_subs + 1):
+                    sub_out = f"{experiment_name}/sub{sub_id}"
+                    
+                    # Open log files for this subscriber
+                    sub_stdout = open(f"{base_dir}/sub{sub_id}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    sub_stderr = open(f"{base_dir}/sub{sub_id}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    log_files.extend([sub_stdout, sub_stderr])
+                    
+                    sub_cmd = [
+                        "./main",
+                        "-qos", "1",
+                        "-action", "sub",
+                        "-publishers", "0",
+                        "-subscribers", "1",  # Each process has 1 subscriber
+                        "-message=" + str(message_count),
+                        "-rate", str(rate),
+                        "-iterations", "1",
+                        "-chk=" + chk,
+                        "-time", str(ex_time),
+                        "-out", sub_out,
+                        "-nodeid", f"{sub_id}"
+                    ]
+                    print(f"Starting subscriber {sub_id}/{n_subs}: {' '.join(sub_cmd)}")
+                    
                     try:
-                        p = psutil.Process(proc.pid)
-                        alive = p.is_running() and proc.poll() is None
-                        print(f"  → {role} (pid {proc.pid}) alive: {alive}")
-                    except psutil.NoSuchProcess:
-                        print(f"  → {role} (pid unknown) is already gone")
+                        sub_proc = subprocess.Popen(
+                            sub_cmd,
+                            stdout=sub_stdout,
+                            stderr=sub_stderr,
+                            text=True,
+                        )
+                        sub_procs.append(sub_proc)
+                        all_procs.append((sub_proc, f"subscriber{sub_id}"))
+                    except subprocess.CalledProcessError as e:
+                        print(f"  Subscriber {sub_id} failed to start: {e}")
+                        # Clean up all and skip
+                        for sp in sub_procs:
+                            try:
+                                sp.send_signal(signal.SIGINT)
+                            except:
+                                sp.terminate()
+                            sp.wait(timeout=2)
+                        try:
+                            broker_proc.send_signal(signal.SIGINT)
+                        except:
+                            broker_proc.terminate()
+                        broker_proc.wait(timeout=5)
+                        # Close all log files
+                        for lf in log_files:
+                            lf.close()
+                        continue
 
+                # Give subscribers a moment to connect
+                time.sleep(1.0)
 
-            # Check saturation AFTER broker is fully stopped
-            trace_file = f"cmd/subchk/{experiment_name}/pub_{'chk_' if chk=='true' else ''}{n_pubs}_0_{message_count}_{rate}_1.bin.csv"
-            print(f"Checking saturation in: {trace_file}")
-            
-            if os.path.exists(trace_file):
-                if is_saturated(trace_file, rate):
-                    print(f"\n  Saturation detected, stopping further tests for message_count={message_count}, chk={chk}")
-                    break
-            else:
-                print(f"⚠️  Trace file not found: {trace_file}")
+                # ---------- Start individual publishers ----------
+                pub_procs = []
+                for pub_id in range(1, n_pubs + 1):
+                    pub_out = f"{experiment_name}/pub{pub_id}"
+                    
+                    # Open log files for this publisher
+                    pub_stdout = open(f"{base_dir}/pub{pub_id}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    pub_stderr = open(f"{base_dir}/pub{pub_id}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    log_files.extend([pub_stdout, pub_stderr])
+                    
+                    pub_cmd = [
+                        "./main",
+                        "-qos", "1",
+                        "-action", "pub",
+                        "-publishers", "1",  # Each process has 1 publisher
+                        "-subscribers", "0",
+                        "-message=" + str(message_count),
+                        "-rate", str(rate),
+                        "-iterations", "1",
+                        "-chk=" + chk,
+                        "-time", str(ex_time),
+                        "-out", pub_out,
+                        "-nodeid", f"{pub_id}",
+                    ]
+                    print(f"Starting publisher {pub_id}/{n_pubs}: {' '.join(pub_cmd)}")
+                    
+                    try:
+                        pub_proc = subprocess.Popen(
+                            pub_cmd,
+                            stdout=pub_stdout,
+                            stderr=pub_stderr,
+                            text=True,
+                        )
+                        pub_procs.append(pub_proc)
+                        all_procs.append((pub_proc, f"publisher{pub_id}"))
+                    except subprocess.CalledProcessError as e:
+                        print(f"  Publisher {pub_id} failed to start: {e}")
+                        # Clean up and skip
+                        for pp in pub_procs:
+                            try:
+                                pp.send_signal(signal.SIGINT)
+                            except:
+                                pp.terminate()
+                            pp.wait(timeout=2)
+                        for sp in sub_procs:
+                            try:
+                                sp.send_signal(signal.SIGINT)
+                            except:
+                                sp.terminate()
+                            sp.wait(timeout=2)
+                        try:
+                            broker_proc.send_signal(signal.SIGINT)
+                        except:
+                            broker_proc.terminate()
+                        broker_proc.wait(timeout=5)
+                        # Close all log files
+                        for lf in log_files:
+                            lf.close()
+                        continue
+
+                # ---------- Start CPU time-series monitor in background ----------
+                cpu_csv = os.path.join(
+                    base_dir,
+                    f"cpu{'_chk' if str(chk).lower() == 'true' else ''}_{n_pubs}_{n_subs}_{message_count}_{rate}_1.csv",
+                )
+                monitor_thread = threading.Thread(
+                    target=monitor_cpu_timeseries,
+                    args=(
+                        all_procs,
+                        cpu_csv,
+                        0.1,  # sampling interval (seconds)
+                    ),
+                    daemon=True,
+                )
+                monitor_thread.start()
+                print(f"CPU time-series will be logged to: {cpu_csv}")
+
+                # Wait for all publishers to finish
+                for pub_id, pub_proc in enumerate(pub_procs, start=1):
+                    pub_proc.wait()
+                    print(f"Publisher {pub_id} finished with return code: {pub_proc.returncode}")
+                    results.append((
+                        f"pub{pub_id}",
+                        None,  # stdout goes to file
+                        None,  # stderr goes to file
+                        pub_proc.returncode
+                    ))
+
+                # Wait for all subscribers to finish
+                for sub_id, sub_proc in enumerate(sub_procs, start=1):
+                    try:
+                        sub_proc.wait(timeout=5)
+                        print(f"Subscriber {sub_id} finished with return code: {sub_proc.returncode}")
+                    except subprocess.TimeoutExpired:
+                        print(f"Subscriber {sub_id} timed out, terminating...")
+                        sub_proc.terminate()
+                        sub_proc.wait()
+
+                # Stop broker
+                print("Stopping broker...")
+                try:
+                    if os.name == "nt":
+                        broker_proc.send_signal(signal.CTRL_BREAK_EVENT)
+                    else:
+                        broker_proc.send_signal(signal.SIGINT)
+                except (ValueError, OSError) as e:
+                    print(f"Signal failed: {e}, using terminate")
+                    broker_proc.terminate()
+
+                # Wait for clean shutdown
+                try:
+                    broker_proc.wait(timeout=5)
+                    print("Broker stopped cleanly")
+                except subprocess.TimeoutExpired:
+                    print("Force killing broker")
+                    broker_proc.kill()
+                    broker_proc.wait()
+                    print("Broker killed")
+
+                # Wait for CPU monitor to finish
+                monitor_thread.join(timeout=2)
+                print("CPU monitoring finished")
+                if monitor_thread.is_alive():
+                    print("\n⚠️ CPU monitor did not finish")
+
+                # Close all log files
+                for lf in log_files:
+                    lf.close()
+
+                print(f"\n{'='*60}\n")
     
     return results
 
+
 if __name__ == "__main__":
     test_results = testbench()
-    for cmd, stdout, stderr, returncode in test_results:
-        print(f"Command: {' '.join(cmd)}")
-        print(f"Return code: {returncode}")
-        # print(f"STDOUT:\n{stdout}")
-        # print(f"STDERR:\n{stderr}")
-        print("="*40)
+    print("\n=== Test Summary ===")
+    for node_id, stdout, stderr, returncode in test_results:
+        print(f"Node: {node_id}, Return code: {returncode}")
+        if returncode != 0:
+            print(f"  ⚠️ Non-zero exit code - check log files")

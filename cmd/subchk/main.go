@@ -108,6 +108,7 @@ func main() {
 	tlsFlag := flag.Bool("tls", false, "Enable TLS")
 	scheme := flag.String("scheme", "BLS", "Signature scheme to use (BLS or ED25519)")
 	async := flag.Bool("async", false, "Enable asynchronous signature verification (default false)")
+	nodeid := flag.Int("nodeid", 0, "Node ID (used to generate client IDs when multiple publishers/subscribers are used)")
 	flag.Parse()
 	//runtime that makes this environment similar to bench environment
 	runtime.GOMAXPROCS(runtime.NumCPU())
@@ -134,6 +135,12 @@ func main() {
 	if *scheme != "BLS" && *scheme != "ED25519" {
 		fmt.Println("Invalid setting for -scheme, must be BLS or ED25519")
 		return
+	}
+	if *nodeid != 0 {
+		if *publishers > 1 || *subscribers > 1 {
+			fmt.Println("When -nodeid is set, -publishers and -subscribers must be 1")
+			return
+		}
 	}
 
 	log.Printf("Starting %s, chk is %v\n", *action, *chk)
@@ -188,7 +195,13 @@ func main() {
 	} else {
 		for i := 0; i < *publishers; i++ {
 			log.Println("spawning publisher", i)
-			opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("p%d", i)).SetWriteTimeout(1 * time.Second).SetOrderMatters(false)
+			var clientid string
+			if *nodeid == 0 {
+				clientid = fmt.Sprintf("p%d", i)
+			} else {
+				clientid = fmt.Sprintf("p%d", *nodeid)
+			}
+			opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(clientid).SetWriteTimeout(1 * time.Second).SetOrderMatters(false)
 			//enable TLS if TLS flag is set
 			if *tlsFlag {
 				pool = x509.NewCertPool()
@@ -282,8 +295,13 @@ func main() {
 	var subs []mqtt.Client
 	for i := 0; i < *subscribers; i++ {
 		log.Println("spawning subscriber", i)
-
-		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(fmt.Sprintf("s%d", i)).SetAsyncSignatureValidation(*async)
+		var clientid string
+		if *nodeid == 0 {
+			clientid = fmt.Sprintf("s%d", i)
+		} else {
+			clientid = fmt.Sprintf("s%d", *nodeid)
+		}
+		opts := mqtt.NewClientOptions().AddBroker(*broker).SetClientID(clientid).SetAsyncSignatureValidation(*async)
 		if *tlsFlag {
 			opts.SetTLSConfig(&tls.Config{RootCAs: pool})
 		}
