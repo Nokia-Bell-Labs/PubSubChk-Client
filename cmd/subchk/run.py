@@ -140,13 +140,13 @@ def testbench():
     # chk_values = ["false"]
     #rates = [10, 50, 100, 500, 1000, 5000, 10000]
     rates=[50]
-    ex_time = 30
+    ex_time = 10
     results = []
-    n_runs = 5
+    n_runs = 1
     
     for _run in range(n_runs):
         print(f"\n########## TEST RUN {_run+1}/{n_runs} ##########")
-        experiment_name = "1911_multiproc_run_"+str(_run+1)
+        experiment_name = "2011_test_run2"+str(_run+1)
         base_dir = f"cmd/subchk/{experiment_name}"
 
         if not os.path.exists(base_dir):
@@ -168,8 +168,8 @@ def testbench():
                         "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}",
                         "-memfilename", f"_mem_{n_pubs}_{n_subs}_{message_count}_{rate}"]
                     print(f"Starting broker: {' '.join(cmd)}")
-                    broker_stdout = open(f"{base_dir}/broker_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    broker_stderr = open(f"{base_dir}/broker_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    broker_stdout = open(f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    broker_stderr = open(f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
 
                     broker_proc = subprocess.Popen(
                         cmd,
@@ -182,7 +182,7 @@ def testbench():
                     continue
                 
                 # Wait for broker startup
-                broker_log_path = f"{base_dir}/broker_stdout_{n_pubs}_{n_subs}_{rate}.log"
+                broker_log_path = f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log"
                 start = time.time()
                 timeout = 10
 
@@ -212,16 +212,16 @@ def testbench():
                     sub_out = f"{experiment_name}/sub{sub_id}"
                     
                     # Open log files for this subscriber
-                    sub_stdout = open(f"{base_dir}/sub{sub_id}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    sub_stderr = open(f"{base_dir}/sub{sub_id}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    sub_stdout = open(f"{base_dir}/sub{sub_id}{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    sub_stderr = open(f"{base_dir}/sub{sub_id}{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
                     log_files.extend([sub_stdout, sub_stderr])
                     
                     sub_cmd = [
                         "./main",
                         "-qos", "1",
                         "-action", "sub",
-                        "-publishers", "0",
-                        "-subscribers", "1",  # Each process has 1 subscriber
+                        "-publishers", str(n_pubs),
+                        "-subscribers", str(n_subs),  # Each process has 1 subscriber
                         "-message=" + str(message_count),
                         "-rate", str(rate),
                         "-iterations", "1",
@@ -269,16 +269,16 @@ def testbench():
                     pub_out = f"{experiment_name}/pub{pub_id}"
                     
                     # Open log files for this publisher
-                    pub_stdout = open(f"{base_dir}/pub{pub_id}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    pub_stderr = open(f"{base_dir}/pub{pub_id}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    pub_stdout = open(f"{base_dir}/pub{pub_id}{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    pub_stderr = open(f"{base_dir}/pub{pub_id}{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
                     log_files.extend([pub_stdout, pub_stderr])
                     
                     pub_cmd = [
                         "./main",
                         "-qos", "1",
                         "-action", "pub",
-                        "-publishers", "1",  # Each process has 1 publisher
-                        "-subscribers", "0",
+                        "-publishers", str(n_pubs),  # Each process has 1 publisher
+                        "-subscribers", str(n_subs),
                         "-message=" + str(message_count),
                         "-rate", str(rate),
                         "-iterations", "1",

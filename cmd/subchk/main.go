@@ -109,6 +109,7 @@ func main() {
 	scheme := flag.String("scheme", "BLS", "Signature scheme to use (BLS or ED25519)")
 	async := flag.Bool("async", false, "Enable asynchronous signature verification (default false)")
 	nodeid := flag.Int("nodeid", 0, "Node ID (used to generate client IDs when multiple publishers/subscribers are used)")
+
 	flag.Parse()
 	//runtime that makes this environment similar to bench environment
 	runtime.GOMAXPROCS(runtime.NumCPU())
@@ -136,11 +137,25 @@ func main() {
 		fmt.Println("Invalid setting for -scheme, must be BLS or ED25519")
 		return
 	}
+	var tot_pub int
+	var tot_sub int
 	if *nodeid != 0 {
-		if *publishers > 1 || *subscribers > 1 {
-			fmt.Println("When -nodeid is set, -publishers and -subscribers must be 1")
-			return
+		// if *publishers > 1 || *subscribers > 1 {
+		tot_pub = *publishers
+		tot_sub = *subscribers
+		if *action == "pub" {
+			*publishers = 1
+			*subscribers = 0
+			tot_sub = 0
+		} else if *action == "sub" {
+			*subscribers = 1
+			*publishers = 0
+			tot_pub = 0
 		}
+		// }
+	} else {
+		tot_pub = *publishers
+		tot_sub = *subscribers
 	}
 
 	log.Printf("Starting %s, chk is %v\n", *action, *chk)
@@ -163,8 +178,8 @@ func main() {
 		*out = *out + "_chk"
 
 	}
-	timestamps_out := "cmd/subchk/" + *out + fmt.Sprintf("_%d_%d_%d_%d_%d.bin", *publishers, *subscribers, *message, *rate, *iterations)
-	mem_out := "cmd/subchk/" + *out + "_mem" + fmt.Sprintf("_%d_%d_%d_%d_%d.bin", *publishers, *subscribers, *message, *rate, *iterations)
+	timestamps_out := "cmd/subchk/" + *out + fmt.Sprintf("_%d_%d_%d_%d_%d.bin", tot_pub, tot_sub, *message, *rate, *iterations)
+	mem_out := "cmd/subchk/" + *out + "_mem" + fmt.Sprintf("_%d_%d_%d_%d_%d.bin", tot_pub, tot_sub, *message, *rate, *iterations)
 
 	if err := tracetest.StartFile(timestamps_out, 100<<20); err != nil {
 		log.Fatalf("trace start: %v", err)
