@@ -47,6 +47,8 @@ cmd/ssl/ssl
 cmd/stdinpub/stdinpub
 cmd/stdoutsub/stdoutsub
 cmd/subchk/*/
+cmd/subchk/plotting/*/
+!cmd/subchk/plotting/
 main
 cert.pem
 key.pem

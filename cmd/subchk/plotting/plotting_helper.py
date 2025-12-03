@@ -1,0 +1,1276 @@
+import os, glob
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from pathlib import Path
+
+def read_csv_fast(filename):
+    """
+    Fast CSV loader with tolerant fallback.
+    - Try pyarrow with usecols (fast path).
+    - If columns differ / pyarrow not available, fall back to C engine and normalize.
+    """
+    # filename = Path(filename)
+    usecols = ["timestamp", "reason", "arg"]
+
+    # Fast path: pyarrow + usecols
+    try:
+        df = pd.read_csv(filename)
+    except Exception:
+        # Fallback: C engine; read whole CSV, then select/normalize
+        df = pd.read_csv(
+            filename,
+        )
+        # Case-insensitive mapping to expected columns
+        lower_map = {c.lower(): c for c in df.columns}
+        missing = [c for c in usecols if c not in lower_map]
+        if missing:
+            raise ValueError(
+                f"{filename} missing required columns {missing}. Found: {list(df.columns)}"
+            )
+        df = df[[lower_map[c] for c in usecols]]
+
+    # Enforce numeric dtypes and drop bad rows
+    df["timestamp"] = pd.to_numeric(df["timestamp"], errors="coerce")
+    df["arg"]       = pd.to_numeric(df["arg"], errors="coerce")
+    df = df.dropna(subset=["timestamp", "arg"])
+    df["timestamp"] = df["timestamp"].astype("int64")
+    df["arg"]       = df["arg"].astype("int64")
+
+    return df
+def load(path):
+    """
+    Always pass a CSV path.
+    - If <path>.parquet exists and is up-to-date, load it.
+    - Otherwise read CSV, write <path>.parquet (i.e., filename.csv.parquet), and return the CSV DataFrame.
+    """
+    path = Path(path)  # CSV path
+    # print("Loading", path)
+    parquet_path = Path(str(path) + ".parquet")  # e.g., file.csv.parquet
+
+    csv_mtime = path.stat().st_mtime if path.exists() else None
+    pq_mtime  = parquet_path.stat().st_mtime if parquet_path.exists() else None
+
+    # Prefer parquet if present and at least as new as the CSV
+    if pq_mtime and (not csv_mtime or pq_mtime >= csv_mtime):
+        try:
+            print("Loading parquet", parquet_path)
+            return pd.read_parquet(parquet_path, engine="pyarrow")
+        except Exception:
+            # If parquet is corrupted or engine missing, fall back to CSV -> (re)write parquet
+            pass
+    print("Loading CSV", path)
+    # CSV path is the source of truth here
+    df = read_csv_fast(path)
+    print("OK", df)
+
+    # Try to persist a parquet sidecar for next runs
+    try:
+        df.to_parquet(parquet_path, engine="pyarrow", compression="zstd", index=False)
+    except Exception:
+        try:
+            df.to_parquet(parquet_path, engine="pyarrow", compression="snappy", index=False)
+        except Exception:
+            try:
+                df.to_parquet(parquet_path, engine="fastparquet", compression="zstd", index=False)
+            except Exception:
+                # last resort: uncompressed parquet
+                df.to_parquet(parquet_path, index=False)
+    return df
+
+
+
+
+# --- Generic operation latency analysis -----------------------------------
+def create_operation_config(
+    start_reason: str,
+    end_reason: str,
+    filename_prefix: str,
+    phase_defs: list = None
+):
+    """
+    Create a configuration dictionary for analyzing a specific operation type.
+    
+    Args:
+        start_reason: Reason string marking operation start (e.g., "SubscribeBrokerStarted")
+        end_reason: Reason string marking operation end (e.g., "SubscribeBrokerDone")
+        filename_prefix: Prefix for trace files (e.g., "subscribe_", "climembership_")
+        phase_defs: Optional list of (start_reason, end_reason, tag) tuples for micro-phases
+    
+    Returns:
+        dict with operation configuration
+    """
+    return {
+        "start_reason": start_reason,
+        "end_reason": end_reason,
+        "filename_prefix": filename_prefix,
+        "phase_defs": phase_defs or []
+    }
+
+
+# Predefined operation configurations
+SUBSCRIBE_CONFIG = create_operation_config(
+    start_reason="SubscribeBrokerStarted",
+    end_reason="SubscribeBrokerDone",
+    filename_prefix="subscribe_",
+    phase_defs=[
+        ("SubscribeBrokerChkNewMerkleTreeStarted", "SubscribeBrokerChkNewMerkleTreeDone", "new_merkle_ms"),
+        ("SubscribeBrokerChkMerkleTreeStarted", "SubscribeBrokerChkMerkleTreeDone", "merkle_ms"),
+        ("SubscribeBrokerChkUpdateTTPStarted", "SubscribeBrokerChkUpdateTTPDone", "update_ttp_ms"),
+    ]
+)
+
+
+
+def filename_parser(fname: str, filename_prefix: str | list[str], param_names: list = None):
+    """
+    Generic filename parser.
+    Supports either:
+      - a single prefix (str): returns one file per match
+      - a list of prefixes (list[str]): intended for correlated files (pub/sub/broker) that
+        share the same suffix; grouping is handled by filter_operation_files.
+
+    Args:
+        fname: Full file path
+        filename_prefix: Expected prefix or list of prefixes
+        param_names: Parameter names to extract from the shared suffix
+                     Default for subscribe: ["pre_count"]
+                     For climembership: ["n_sub", "n_topics"]
+
+    Returns:
+        dict with {filename, chk:bool, **params} or None if not matching.
+        For single-prefix use: filename is a str.
+        For multi-prefix grouping: filename will be a list[str] (set by filter_operation_files).
+    """
+    if param_names is None:
+        param_names = ["pre_count"]  # default for subscribe
+    
+    if not os.path.basename(fname).endswith(".csv") or not os.path.basename(fname).endswith(".bin.csv"):
+        return None
+    base = os.path.basename(fname).replace(".bin.csv", "").replace(".csv", "")
+
+    # Single prefix mode: parse one file
+    if isinstance(filename_prefix, str):
+        if not base.startswith(filename_prefix):
+            return None
+        tail = base[len(filename_prefix):]
+        if tail.startswith("chk_") or tail.startswith("_chk_"):
+            chk = True
+            tail = tail[4:]
+        else:
+            chk = False
+
+        parts = tail.split("_")
+        if len(parts) < len(param_names):
+            return None
+
+        result = {"filename": fname, "chk": chk}
+        try:
+            for i, param_name in enumerate(param_names):
+                result[param_name] = int(parts[i])
+        except (ValueError, IndexError):
+            return None
+        # suffix_key is useful for grouping even in single mode
+        result["_suffix_key"] = "_".join(parts)
+        return result
+
+    # List-of-prefixes mode: just check this file matches one of the prefixes,
+    # and return its suffix_key. Actual grouping across all files happens in filter_operation_files.
+    if isinstance(filename_prefix, list):
+        matched = None
+        for pfx in filename_prefix:
+            if base.startswith(pfx):
+                matched = pfx
+                break
+        if not matched:
+            return None
+
+        tail = base[len(matched):]
+        if tail.startswith("chk_") or tail.startswith("_chk_"):
+            chk = True
+            tail_no_chk = tail[4:]
+        else:
+            chk = False
+            tail_no_chk = tail
+
+        parts = tail_no_chk.split("_")
+        if len(parts) < len(param_names):
+            return None
+
+        # Parse params from the shared suffix (tail without prefix and chk_)
+        result = {"filename": fname, "chk": chk}
+        try:
+            for i, param_name in enumerate(param_names):
+                result[param_name] = int(parts[i])
+        except (ValueError, IndexError):
+            return None
+
+        # Store keys used to group correlated files later
+        # result["_prefix_used"] = matched
+        # result["_suffix_key"] = tail  # keep chk_ in key so CHK/non-CHK group separately
+        return result
+    return None
+
+def aggregate_runs(run_props):
+    """
+    Given all per-file properties for a run, build a single 'run' dict with:
+    - aggregated n_pub / n_sub
+    - one representative set of other parameters
+    - list of filenames belonging to the run
+    """
+    base = dict(run_props[0])  # copy
+    # Aggregate client counts however you define them
+    base["filename"] = [p["filename"] for p in run_props]
+
+    return base
+def run_matches(run, filters):
+    return all(run.get(k) == v for k, v in filters.items())
+
+def extract_operation_latencies(params: dict, config: dict, include_phases: bool = False, group_by_arg: bool = False):
+    """
+    Single-file latency extractor.
+    - No filtering here. Caller must pre-filter the file list.
+    - Returns per-op latencies (start_reason → end_reason) and optional subphase durations.
+    """
+    # Optional metadata (do not filter on it)
+    # Infer common param names from known prefixes when available
+    if config["filename_prefix"] == "subscribe_":
+        param_names = ["pre_count"]
+    elif config["filename_prefix"] == "climembership_":
+        param_names = ["n_sub", "n_topics"]
+    elif config["filename_prefix"] == "climultiack_":
+        param_names = ["n_sub"]
+    else:
+        param_names = None
+    path = params["filename"]
+    if type(path) is list:
+        #load df and merge content
+        df_list = [load(p) for p in path]
+        df = pd.concat(df_list, ignore_index=True).sort_values("timestamp", kind="stable").reset_index(drop=True)
+    else:
+        # meta = filename_parser(path, config["filename_prefix"], param_names) or {"filename": path, "chk": False}
+        df = load(path).sort_values("timestamp", kind="stable").reset_index(drop=True)
+    reasons = df["reason"].to_numpy()
+    ts = df["timestamp"].to_numpy()
+
+    start_r = config["start_reason"]
+    end_r   = config["end_reason"]
+
+    starts_idx = np.flatnonzero(reasons == start_r)
+    ends_idx   = np.flatnonzero(reasons == end_r)
+
+    latencies_ms: list[float] = []
+    phases: dict[str, list[float]] = {}
+
+    # Always compute phases if requested and provided (for both CHK and non-CHK)
+    if include_phases and config.get("phase_defs"):
+        phases = {p[2]: [] for p in config["phase_defs"]}
+
+    if not group_by_arg:
+        # Sequential pairing
+        end_cursor = 0
+        for si in starts_idx:
+            while end_cursor < ends_idx.size and ends_idx[end_cursor] <= si:
+                end_cursor += 1
+            if end_cursor >= ends_idx.size:
+                break
+            ei = ends_idx[end_cursor]
+            end_cursor += 1
+
+            latencies_ms.append((ts[ei] - ts[si]) / 1_000_000.0)
+
+            if include_phases and config.get("phase_defs"):
+                phase_slice = df.iloc[si:ei+1]
+                for s_r2, e_r2, tag in config["phase_defs"]:
+                    try:
+                        ps = phase_slice.loc[phase_slice["reason"] == s_r2, "timestamp"].iloc[0]
+                        pe = phase_slice.loc[phase_slice["reason"] == e_r2, "timestamp"].iloc[0]
+                        phases[tag].append((pe - ps) / 1_000_000.0)
+                    except (IndexError, KeyError):
+                        phases[tag].append(np.nan)
+    else:
+        # Arg-based pairing (robust to interleaving). Align phases to main latency order.
+        needed = {start_r, end_r}
+        if include_phases and config.get("phase_defs"):
+            for s_r2, e_r2, _ in config["phase_defs"]:
+                needed.add(s_r2); needed.add(e_r2)
+
+        sub = df.loc[df["reason"].isin(needed), ["arg", "reason", "timestamp"]].copy()
+        sub["timestamp"] = pd.to_numeric(sub["timestamp"], errors="coerce")
+        sub["arg"]       = pd.to_numeric(sub["arg"], errors="coerce")
+        sub = sub.dropna(subset=["timestamp", "arg"])
+        if sub.empty:
+            result = {"latencies_ms": [], "phases": phases, "n_samples": 0}
+            result.update(params)
+            return result
+        sub["arg"] = sub["arg"].astype("int64")
+
+        sub = sub.sort_values(["arg", "timestamp"], kind="stable")
+        wide = sub.pivot_table(index="arg", columns="reason", values="timestamp", aggfunc="first", observed=False)
+
+        # main latency
+        if start_r in wide.columns and end_r in wide.columns:
+            full_ns = wide[end_r] - wide[start_r]
+            full_ns = full_ns.dropna()
+            args_order = full_ns.index  # only args with both start & end
+            latencies_ms = (full_ns / 1_000_000.0).to_numpy().tolist()
+        else:
+            args_order = wide.index
+            latencies_ms = []
+
+        # aligned phases
+        if include_phases and config.get("phase_defs"):
+            for s_r2, e_r2, tag in config["phase_defs"]:
+                if s_r2 in wide.columns and e_r2 in wide.columns:
+                    ns = (wide[e_r2] - wide[s_r2]).reindex(args_order) / 1_000_000.0
+                    phases[tag] = ns.to_numpy().tolist()
+                else:
+                    phases[tag] = [np.nan] * len(latencies_ms)
+
+    result = {
+        **params,
+        "latencies_ms": latencies_ms,
+        "phases": phases,
+        "n_samples": len(latencies_ms),
+    }
+    return result
+
+def filter_operation_files(dir_pattern: str, filename_prefix: str | list[str], param_names: list | None, where: dict | None = None):
+    """
+    Filtering helper using filename_parser.
+    - Single-prefix: returns list of metadata dicts with filename:str
+    - Multi-prefix (correlated): groups files that share the same suffix; returns one dict per group
+      with filename:list[str] ordered by filename_prefix order.
+
+    Example (single):
+      metas = filter_operation_files('.../subscribe_*.csv', 'subscribe_', ['pre_count'], where={'chk': True})
+
+    Example (correlated):
+      metas = filter_operation_files('.../*N_*.csv', ['pubN_', 'subN_', 'broker_'], ['n_pub','n_sub','msg_size'],
+                                     where={'chk': True})
+    """
+    files = sorted(glob.glob(dir_pattern))
+    if not files:
+        return []
+
+    # Single-prefix mode
+    if isinstance(filename_prefix, str):
+        metas = []
+        for f in files:
+            m = filename_parser(f, filename_prefix, param_names)
+            if not m:
+                continue
+            if where and any(m.get(k) != v for k, v in where.items()):
+                continue
+            metas.append(m)
+        return metas
+
+    # Multi-prefix mode
+    if not isinstance(filename_prefix, list) or len(filename_prefix) == 0:
+        return []
+
+    # Parse all files and bucket by suffix_key
+    buckets: dict[str, list[dict]] = {}
+    for f in files:
+        m = filename_parser(f, filename_prefix, param_names or [])
+        if not m:
+            continue
+        key = m["_suffix_key"]
+        buckets.setdefault(key, []).append(m)
+
+    metas: list[dict] = []
+    required = filename_prefix  # order matters
+    required_set = set(required)
+
+    for key, members in buckets.items():
+        prefixes_present = {m["_prefix_used"] for m in members if "_prefix_used" in m}
+        # Require all correlated roles present
+        if prefixes_present != required_set:
+            continue
+
+        # Consistent chk across members (derived from suffix_key)
+        chk = members[0]["chk"]
+        if any(m["chk"] != chk for m in members):
+            continue
+
+        # Take params from first member (parsed from shared suffix)
+        params = {k: v for k, v in members[0].items() if k not in {"filename", "chk", "_prefix_used", "_suffix_key"}}
+
+        # Apply filters on the group-level metadata
+        group_meta = {"chk": chk, **params}
+        if where and any(group_meta.get(k) != v for k, v in where.items()):
+            continue
+
+        # Order filenames by the filename_prefix list order
+        ordered_files = []
+        # Build prefix->filename map
+        by_prefix = {m["_prefix_used"]: m["filename"] for m in members}
+        try:
+            for p in required:
+                ordered_files.append(by_prefix[p])
+        except KeyError:
+            # Missing required file; skip
+            continue
+
+        metas.append({
+            "filename": ordered_files,  # list[str] of correlated files
+            "chk": chk,
+            **params,
+        })
+
+    return metas
+def collect_operation_records(
+    dir_pattern: str,
+    config: dict,
+    include_phases: bool = False,
+    where: dict | None = None,
+    group_by_arg: bool = False,
+):
+    """
+    Collect records using filename-based filtering, then compute per-file latencies.
+
+    Args:
+        dir_pattern: Glob pattern for trace files
+        config: Operation configuration dict
+        include_phases: Whether to compute micro-phase durations
+        where: Optional filename-based filters (e.g., {'chk': True, 'n_sub': 127})
+        group_by_arg: Pair start/end by message id (arg) instead of sequential indices
+    """
+    # Infer param names for filtering from the same rules used by extract_operation_latencies
+    if config["filename_prefix"] == "subscribe_":
+        param_names = ["pre_count"]
+    elif config["filename_prefix"] == "climembership_":
+        param_names = ["n_sub", "n_topics"]
+    elif config["filename_prefix"] == "climultiack_":
+        param_names = ["n_sub"]
+    else:
+        param_names = None
+
+    metas = filter_operation_files(dir_pattern, config["filename_prefix"], param_names, where=where)
+    records = []
+    for m in metas:
+        rec = extract_operation_latencies(m["filename"], config, include_phases=include_phases, group_by_arg=group_by_arg)
+        if rec:
+            records.append(rec)
+    return records
+
+def get_throughputs(paths, timeframe, sort_by_ts: bool = False):
+    """
+    Compute (offered, achieved) throughput over a time window, possibly merging
+    multiple CSV files (pub, sub, broker) belonging to the same run.
+
+    Params
+    ------
+    paths : str or list[str]
+        Path to a single CSV file, or list of CSVs to be merged.
+    timeframe : float
+        Number of seconds to measure after warmup cut.
+    sort_by_ts : bool
+        Set True if CSV rows may be unsorted by timestamp.
+
+    Returns
+    -------
+    (offered_msgs_per_s, achieved_msgs_per_s)
+    or (None, None) if no usable data.
+    """
+
+    timeframe_ns = int(timeframe * 1_000_000_000)
+
+    # ---- 1) Load and merge ----
+    if isinstance(paths, (list, tuple)):
+        dfs = []
+        for fname in paths:
+            try:
+                df_i = pd.read_csv(fname)
+            except Exception as e:
+                print(f"Error loading {fname}: {e}")
+                continue
+            if not df_i.empty:
+                dfs.append(df_i)
+
+        if not dfs:
+            return None, None
+
+        df = pd.concat(dfs, ignore_index=True)
+    else:
+        try:
+            df = pd.read_csv(paths)
+        except Exception as e:
+            print(f"Error loading {paths}: {e}")
+            return None, None
+
+    if df.empty:
+        return None, None
+
+    if sort_by_ts:
+        df = df.sort_values("timestamp", kind="stable").reset_index(drop=True)
+
+    # ---- 2) Warmup cut: drop first 100 PublishFired ----
+    reason_np = df["reason"].to_numpy()
+    pub_start_idx = np.flatnonzero(reason_np == "PublishFired")
+    if pub_start_idx.size < 101:
+        return None, None  # not enough warmup events
+
+    cut_start_idx = int(pub_start_idx[100])
+    df = df.iloc[cut_start_idx:]
+    if df.empty:
+        return None, None
+
+    # ---- 3) Clip to timeframe window ----
+    t0 = int(df["timestamp"].iat[0])
+    cutoff = t0 + timeframe_ns
+    df = df[df["timestamp"] <= cutoff]
+    if df.empty:
+        return None, None
+
+    # Actual window length (ns → s)
+    t_start = int(df["timestamp"].iat[0])
+    t_end   = int(df["timestamp"].iat[-1])
+    actual_s = (t_end - t_start) / 1_000_000_000.0
+    if actual_s <= 0:
+        return None, None
+
+    # ---- 4) Count events ----
+    sent_count     = ((df["reason"] == "PublishFired") | (df["reason"] == "PublishDropped")).sum()
+    actual_count   = (df["reason"] == "PublishStarted").sum()
+    received_count = (df["reason"] == "PubAckSent").sum()
+    dropped_count  = (df["reason"] == "PublishDropped").sum()
+
+    # You may want to use actual_count as "achieved";
+    # for now I keep PubAckSent as in your original logic.
+    offered  = sent_count    / actual_s
+    achieved = received_count / actual_s
+
+    # Debug if needed:
+    print("Attempts:", sent_count, "Duration:", actual_s, "Attempts/s:", sent_count / actual_s)
+    return offered, achieved
+
+def max_sustainable_rate(
+    series_dict,
+    threshold: float = 0.95,
+    use_achieved: bool = True,
+):
+    """
+    series_dict: {msg_size: {set_rate: (offered, achieved)}}
+
+    For each msg_size:
+      - sort runs by set_rate ascending
+      - walk them in order
+      - keep the last run where achieved/offered >= ratio_threshold
+      - stop at the first run where that ratio falls below threshold
+      - return a dict {msg_size: max_sustainable_throughput},
+        where throughput is the *actual* measured throughput
+        (achieved or offered, depending on use_achieved).
+
+    ratio_threshold: e.g. 0.95 means "achieved within 95% of offered"
+    """
+    result = {}
+
+    for msg_size, rate_map in series_dict.items():
+        # Collect (set_rate, offered, achieved)
+        runs = []
+        for set_rate, (offered, achieved) in rate_map.items():
+            runs.append((float(set_rate), float(offered), float(achieved)))
+
+        if not runs:
+            continue
+
+        # Sort by configured (set) rate
+        runs.sort(key=lambda x: x[0])
+
+        chosen_value = None
+
+        for set_rate, offered, achieved in runs:
+            if offered <= 0:
+                continue
+            ratio = achieved / offered
+
+            if ratio >= threshold:
+                # still in "good" region, update candidate
+                chosen_value = achieved if use_achieved else offered
+            else:
+                # first time we see a bad ratio -> stop;
+                # previous chosen_value is the max sustainable
+                break
+
+        if chosen_value is not None:
+            result[msg_size] = chosen_value
+
+    return result
+
+
+
+def timeseries(
+    dir_pattern: str, 
+    config: dict,
+    group_by: str = "pre_count",
+    operation_name: str = "Operation",
+    par_included: list = None,
+    include_phases: bool = False,
+    where: dict | None = None,
+    pair_by_msg_id: bool = False,
+):
+    """
+    Generic time series plot for any operation type.
+
+    Args:
+        dir_pattern: Glob pattern for trace files
+        config: Operation configuration dict
+        group_by: Parameter to group subplots by (e.g., "pre_count", "n_sub")
+        operation_name: Display name for the operation
+        par_included: Optional list of group values to include
+        include_phases: Whether to plot phase breakdowns
+        where: Optional filename-based filters (parsed by filename_parser)
+        pair_by_msg_id: Use arg-based pairing (robust to interleaving)
+    """
+    records = collect_operation_records(
+        dir_pattern, config,
+        include_phases=include_phases,
+        where=where,
+        group_by_arg=pair_by_msg_id,
+    )
+    if not records:
+        print(f"No {operation_name} records found.")
+        return None
+
+    from collections import defaultdict
+    grouped = defaultdict(list)
+    for rec in records:
+        if group_by in rec:
+            grouped[rec[group_by]].append(rec)
+
+    return grouped
+
+
+def plot_operation_summary(
+    dir_pattern: str,
+    config: dict,
+    group_by: str = "pre_count",
+    operation_name: str = "Operation",
+    kind: str = "bar",
+    n_samples: int = 10,
+    where: dict | None = None,
+    pair_by_msg_id: bool = False,
+):
+    """
+    Generic summary plot (bar or box) for any operation type.
+    
+    Args:
+        dir_pattern: Glob pattern for trace files
+        config: Operation configuration dict
+        group_by: Parameter to group by (e.g., "pre_count", "n_sub")
+        operation_name: Display name for the operation
+        kind: 'bar' or 'box'
+        n_samples: Number of last samples to analyze (for bar plots)
+    """
+    records = collect_operation_records(
+        dir_pattern, config,
+        include_phases=False,
+        where=where,
+        group_by_arg=pair_by_msg_id,
+    )
+    if not records:
+        print(f"No {operation_name} records found.")
+        return None
+
+    # Build rows
+    data_rows = []
+    for rec in records:
+        lats = rec["latencies_ms"]
+        measured = lats[-n_samples:] if len(lats) >= n_samples else lats
+        for lat in measured:
+            data_rows.append({group_by: rec.get(group_by), "chk": rec.get("chk", False), "latency_ms": lat})
+
+    df = pd.DataFrame(data_rows).dropna(subset=[group_by])
+    if df.empty:
+        print("No data after filtering.")
+        return None
+
+    only_chk = df["chk"].all()
+
+    if kind == "box":
+        fig, ax = plt.subplots(figsize=(10, 6))
+        groups = []
+        labels = []
+        for group_val in sorted(df[group_by].unique()):
+            if not only_chk:
+                for chk in [False, True]:
+                    sub = df[(df[group_by] == group_val) & (df["chk"] == chk)]
+                    if not sub.empty:
+                        groups.append(sub["latency_ms"].values)
+                        labels.append(f"{group_val}-{'CHK' if chk else 'base'}")
+            else:
+                sub = df[(df[group_by] == group_val)]
+                groups.append(sub["latency_ms"].values)
+                labels.append(f"{group_val}")
+
+        ax.boxplot(groups, labels=labels, showfliers=True)
+        ax.set_ylabel(f"{operation_name} Latency (ms)")
+        ax.set_xlabel(f"Configuration ({group_by})")
+        ax.set_title(f"{operation_name} Latency Distribution")
+        ax.grid(axis='y', alpha=0.3)
+        plt.xticks(rotation=45, ha='right')
+        plt.tight_layout()
+        plt.savefig(f"{operation_name.lower()}_latency_boxplots.pdf", format="pdf", bbox_inches="tight")
+        plt.show()
+        return fig
+
+    # Bar chart
+    summary = df.groupby([group_by, "chk"])["latency_ms"].agg(['mean', 'std']).reset_index()
+    x_vals = sorted(summary[group_by].unique())
+    x_pos = np.arange(len(x_vals))
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+    width = 0.35
+
+    series_count = 0
+    if not only_chk:
+        base_vals = [summary[(summary[group_by] == v) & (summary["chk"] == False)]['mean'].iloc[0]
+                     if not summary[(summary[group_by] == v) & (summary["chk"] == False)].empty else 0
+                     for v in x_vals]
+        base_errs = [summary[(summary[group_by] == v) & (summary["chk"] == False)]['std'].iloc[0]
+                     if not summary[(summary[group_by] == v) & (summary["chk"] == False)].empty else 0
+                     for v in x_vals]
+        ax.bar(x_pos - width/2, base_vals, width, yerr=base_errs, capsize=5, label="Standard MQTT", color="lightblue")
+        series_count += 1
+
+    chk_vals = [summary[(summary[group_by] == v) & (summary["chk"] == True)]['mean'].iloc[0]
+                if not summary[(summary[group_by] == v) & (summary["chk"] == True)].empty else 0
+                for v in x_vals]
+    chk_errs = [summary[(summary[group_by] == v) & (summary["chk"] == True)]['std'].iloc[0]
+                if not summary[(summary[group_by] == v) & (summary["chk"] == True)].empty else 0
+                for v in x_vals]
+    ax.bar(x_pos + (0 if only_chk else width/2), chk_vals, width, yerr=chk_errs, capsize=5,
+           label=None if only_chk else "MQTT-Chk", color="coral")
+    series_count += 1
+
+    # Diff annotations only when both are present
+    if not only_chk:
+        for i, v in enumerate(x_vals):
+            b_row = summary[(summary[group_by] == v) & (summary["chk"] == False)]
+            c_row = summary[(summary[group_by] == v) & (summary["chk"] == True)]
+            if b_row.empty or c_row.empty:
+                continue
+            b = b_row['mean'].iloc[0]; c = c_row['mean'].iloc[0]
+            sb = b_row['std'].iloc[0]; sc = c_row['std'].iloc[0]
+            if b > 0 and c > 0:
+                diff = c - b
+                pct = (diff / b) * 100 if b != 0 else np.nan
+                y_text = max(b + sb, c + sc) + max([b, c]) * 0.05
+                sign = '+' if diff >= 0 else ''
+                color = 'darkred' if diff > 0 else 'darkgreen'
+                ax.text(x_pos[i], y_text, f"{sign}{diff:.2f}ms\n({sign}{pct:.1f}%)",
+                        ha='center', va='bottom', fontsize=8, color=color)
+
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(x_vals)
+    ax.set_xlabel(group_by.replace("_", " ").title())
+    ax.set_ylabel(f"Mean {operation_name} Latency (ms)")
+    ax.set_title(f"{operation_name} Latency vs {group_by.replace('_', ' ').title()} (last {n_samples} ops)")
+    if not (only_chk and series_count == 1):
+        ax.legend()
+    ax.grid(axis='y', alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(f"{operation_name.lower()}_latency_barplot.pdf", format="pdf", bbox_inches="tight")
+    plt.show()
+    return fig
+
+
+# Backward compatibility: keep old function names as wrappers
+def collect_subscribe_records(dir_pattern: str):
+    return collect_operation_records(dir_pattern, SUBSCRIBE_CONFIG)
+
+def plot_subscribe_timeseries(dir_pattern: str = "subscribe_*.csv", include_phases: bool = False):
+    return timeseries_plotting(dir_pattern, SUBSCRIBE_CONFIG, "pre_count", "Subscribe", include_phases)
+
+def plot_subscribe_summary(dir_pattern: str = "subscribe_*.csv", kind: str = "bar"):
+    return plot_operation_summary(dir_pattern, SUBSCRIBE_CONFIG, "pre_count", "Subscribe", kind, n_samples=10)
+
+def new_timeseries(
+        records: list, 
+        config: dict,
+        operation_name: str = "Operation",
+        pair_by_msg_id: bool = True,
+        include_phases: bool=False,
+        parameters: dict = {},
+    ):
+    if isinstance(records, dict):
+        records = [records]
+
+    fig, axes = plt.subplots(len(records), 1, figsize=(10, 4*len(records)), sharex=False)
+    for singlerec in records:
+        print(singlerec)
+        ax = axes if len(records) == 1 else axes[records.index(singlerec)]
+        y = singlerec["latencies_ms"]
+        n_samples = len(y)
+        if n_samples == 0:
+            print("No samples to plot.")
+        x = np.arange(1, n_samples + 1)
+
+        is_chk = bool(singlerec.get("chk"))
+        label = f"{'CHK' if is_chk else 'Standard'} ({n_samples} ops)"
+        color = 'coral' if is_chk else 'lightblue'
+        ax.plot(x, y, marker='.', linestyle='-', alpha=0.6, label=label, color=color, markersize=3)
+
+        # Average line and annotation
+        avg = float(np.nanmean(y)) if len(y) else np.nan
+        if not np.isnan(avg):
+            ax.axhline(y=avg, color=color, linestyle='--', linewidth=1.5, alpha=0.8)
+            x_text = x[-1] + max(1, int(0.02 * n_samples))
+            ax.text(x_text, avg, f"{avg:.2f}ms", color=color, va='center', ha='left', fontsize=9,
+                    bbox=dict(boxstyle='round,pad=0.3', facecolor='white', edgecolor=color, alpha=0.8))
+
+        # Optional phases
+        if include_phases and records.get("phases"):
+            for phase_tag, phase_times in records["phases"].items():
+                phase_y = np.asarray(phase_times, dtype=float)
+                if phase_y.size == 0:
+                    continue
+                x_phase = np.arange(1, phase_y.size + 1)
+                phase_color = 'darkgreen' if is_chk else 'darkblue'
+                phase_label = f"{phase_tag}"
+                ax.plot(x_phase, phase_y, marker='x', linestyle='--', alpha=0.5,
+                        label=phase_label, markersize=2, color=phase_color)
+                phase_avg = float(np.nanmean(phase_y))
+                if not np.isnan(phase_avg):
+                    ax.axhline(y=phase_avg, color=phase_color, linestyle=':', linewidth=1.2, alpha=0.6)
+                    x_text_p = x_phase[-1] + max(1, int(0.02 * x_phase.size))
+                    ax.text(x_text_p, phase_avg, f"{phase_avg:.2f}ms", color=phase_color, va='center', ha='left',
+                            fontsize=9, bbox=dict(boxstyle='round,pad=0.3', facecolor='white', edgecolor=phase_color, alpha=0.8))
+        ax.set_title(f"Size: {singlerec['msg_size']}, Rate: {singlerec['msg_rate']}, CHK: {singlerec['chk']}")
+        ax.legend(fontsize=9, loc='best')
+        ax.set_ylabel(f"{operation_name} Latency (ms)")
+        ax.grid(alpha=0.8)
+
+    # fig.suptitle(f"{operation_name} Latency; {parameters}", fontsize=14, y=0.995)
+    # plt.tight_layout()
+    # plt.savefig(f"{operation_name.lower()}_timeseries_subplots.pdf", format="pdf", bbox_inches="tight")
+    # plt.show()
+    # return fig
+
+def violin(        
+    records: list,
+    config: dict,
+    operation_name: str = "Operation",
+    include_phases: bool = False,
+    parameters: dict = {},
+    filter_percentile: int = 99,
+):
+    """
+    Plot violin distributions of latency results across multiple runs.
+    
+    records: list of dicts returned by extract_operation_latencies(...)
+    config:  same config used for timeseries (ignored except for consistency)
+    parameters: optional dict of parameters to display in the title
+    """
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+
+    filtered_data = []
+    labels = []
+
+    for rec in records:
+        y = rec.get("latencies_ms", [])
+        if len(y) == 0:
+            continue
+
+        # percentile cutoff
+        cutoff = np.percentile(y, filter_percentile)
+        y_filtered = [v for v in y if v <= cutoff]
+        filtered_data.append(y_filtered)
+
+        # build same style label as in timeseries function
+        lbl = f"{rec.get('n_pub', '?')}P-{rec.get('n_sub', '?')}S"
+        labels.append(lbl)
+
+    if not filtered_data:
+        print("No valid data for violin plot.")
+        return
+
+    ax.violinplot(
+        filtered_data,
+        showmedians=True,
+        showextrema=True,
+    )
+
+    ax.set_xticks(range(1, len(filtered_data) + 1))
+    ax.set_xticklabels(labels, rotation=45, ha="right")
+
+    ax.set_ylabel("Latency (ms)")
+
+    # build title consistent with timeseries plots
+    param_str = ", ".join([f"{k}={v}" for k, v in parameters.items()])
+    if param_str:
+        ax.set_title(f"Latency Distribution ({filter_percentile}th pct filter)\n{param_str}")
+    else:
+        ax.set_title(f"Latency Distribution ({filter_percentile}th pct filter)")
+
+    plt.tight_layout()
+    plt.show()
+
+from matplotlib.gridspec import GridSpec
+
+def violin_with_phase_bars(
+    recs,
+    config: dict,
+    title_prefix: str = "Latency",
+    filter_percentile: int = 99,
+):
+    """
+    Left: violin plot(s) of total latency (filtered by percentile)
+    Right: stacked bar(s) of phase means whose sum == mean total latency (per run).
+           Any leftover time is added to 'protocol'; if phases overlap and sum > total,
+           all phases are scaled down so the stack height equals the total.
+
+    recs: dict or list[dict] from extract_operation_latencies(...)
+    """
+
+    # Normalize input to a list
+    if isinstance(recs, dict):
+        recs = [recs]
+
+    phase_order = [tag for _, _, tag in config.get("phase_defs", [])]
+    proto_tag = "protocol"
+
+    all_lat_filtered = []   # list of arrays for violins
+    all_phase_means = []    # list of dicts {phase_tag: final_mean}
+    all_totals = []         # list of total_mean (from filtered latencies)
+    labels = []             # x-axis labels
+    overshoot_flags = []    # whether phases overshot total
+
+    for rec in recs:
+        lat = np.asarray(rec.get("latencies_ms", []), float)
+        phases = rec.get("phases", {})
+
+        if lat.size == 0:
+            continue
+
+        # ---- 1) Filter latencies for violin + total target ----
+        cutoff = np.percentile(lat, filter_percentile)
+        mask = lat <= cutoff
+        lat_filtered = lat[mask]
+        if lat_filtered.size == 0:
+            continue
+
+        total_mean = float(np.nanmean(lat_filtered))  # bar must sum to this
+
+        # ---- 2) Raw phase means (on same subset when possible) ----
+        raw_means = {}
+        for tag in phase_order:
+            vals = np.asarray(phases.get(tag, []), float)
+            # if phases are aligned with latencies, mask them too
+            if vals.size == lat.size:
+                vals = vals[mask]
+            if vals.size == 0 or np.all(np.isnan(vals)):
+                m = 0.0
+            else:
+                m = float(np.nanmean(vals))
+            raw_means[tag] = max(m, 0.0)
+
+        # ---- 3) Adjust phases so sum <= total_mean, preferring equality ----
+        non_proto_tags = [t for t in phase_order if t != proto_tag]
+        base_proto = raw_means.get(proto_tag, 0.0)
+        sum_non_proto = sum(raw_means[t] for t in non_proto_tags)
+        sum_all = sum_non_proto + base_proto
+        overshoot = 0
+        if sum_all > total_mean + 1e-9:
+            overshoot = sum_all-total_mean 
+
+        final_means = {}
+
+        if sum_all <= 0:
+            # degenerate case: nothing measured
+            for t in phase_order:
+                final_means[t] = 0.0
+
+        else: #if sum_all <= total_mean + 1e-9:
+            # We have leftover time not in phases -> add to protocol
+            print(total_mean, sum_all)
+            leftover = max(total_mean - sum_all, 0.0)
+            for t in phase_order:
+                final_means[t] = raw_means[t]
+            final_means[proto_tag] = base_proto + leftover
+        if proto_tag not in phase_order and final_means.get(proto_tag, 0.0) > 0.0:
+            phase_order.append(proto_tag)
+        
+
+        # else:
+        #     # Phases overlap / overshoot total -> scale everything down
+        #     scale = total_mean / sum_all
+        #     for t in phase_order:
+        #         final_means[t] = raw_means[t] * scale
+
+        # ---- 4) Store per-run info ----
+        all_lat_filtered.append(lat_filtered)
+        all_phase_means.append(final_means)
+        all_totals.append(total_mean)
+        labels.append(f"{rec.get('n_pub','?')}P-{rec.get('n_sub','?')}S")
+        overshoot_flags.append(overshoot)
+
+
+    if not all_lat_filtered:
+        print("No valid latency data for plotting.")
+        return
+
+    # ---- 5) Plot figure ----
+    fig = plt.figure(figsize=(9, 4))
+    gs = GridSpec(1, 2, width_ratios=[5, 3])   # 3:1 ratio = narrower bar plot
+    ax_vio = fig.add_subplot(gs[0])
+    ax_bar = fig.add_subplot(gs[1])
+    # =====================
+    #  Left: multiple VIOLINS
+    # =====================
+    positions = np.arange(1, len(all_lat_filtered) + 1)
+    ax_vio.violinplot(
+        all_lat_filtered,
+        positions=positions,
+        showmedians=True,
+        showextrema=True,
+    )
+    ax_vio.set_xticks(positions)
+    ax_vio.set_xticklabels(labels, rotation=45, ha="right")
+    ax_vio.set_ylabel("Latency (ms)")
+    ax_vio.set_ylim(bottom=0,
+                    top=max([arr.max() for arr in all_lat_filtered])*1.05)
+    ax_vio.set_title(f"{title_prefix} distribution\n({filter_percentile}th pct filter)")
+
+    # Annotate violin means (just for visual reference)
+    for xpos, arr in zip(positions, all_lat_filtered):
+        mean_val = np.mean(arr)
+        ax_vio.text(
+            xpos,
+            mean_val,
+            f"{mean_val:.2f} ms",
+            ha="center",
+            va="bottom",
+            fontsize=9,
+            color="black"
+        )
+
+    # =====================
+    #  Right: multiple STACKED BARS
+    # =====================
+
+    #this ensures that protocol is always at the bottom
+    proto_tag = "protocol"
+    # Build plotting order: 'protocol' first, then all the others
+    plot_order = []
+    if proto_tag in phase_order:
+        print(proto_tag)
+        plot_order.append(proto_tag)
+    plot_order.extend([t for t in phase_order if t != proto_tag])
+
+
+    if not phase_order:
+        ax_bar.text(
+            0.5, 0.5, "No phase data",
+            ha="center", va="center", transform=ax_bar.transAxes
+        )
+        ax_bar.set_xticks([])
+        ax_bar.set_yticks([])
+    else:
+        n = len(all_phase_means)
+        spacing = 0.5
+        x = np.arange(n) * spacing  # one bar per rec
+        
+        cmap = plt.get_cmap("tab20")
+        color_map = {tag: cmap(i) for i, tag in enumerate(phase_order)}
+
+        bottom = np.zeros(len(all_phase_means))
+
+        # stacked segments
+        for tag in plot_order:
+            heights = np.array([pm.get(tag, 0.0) for pm in all_phase_means])
+            ax_bar.bar(
+                x,
+                heights,
+                width = 0.3,
+                bottom=bottom,
+                color=color_map[tag],
+                label=tag
+            )
+            bottom += heights
+
+        # ---- Only annotation: total mean on top of each bar ----
+        for xpos, total, ov in zip(x, all_totals, overshoot_flags):
+            ax_bar.text(
+                xpos,
+                total,
+                f"{total:.2f} ms",
+                ha="center",
+                va="bottom",
+                fontsize=9,
+                color="black"
+            )
+            # ---- Overshoot warning annotation ----
+            if ov:
+                ax_bar.text(
+                    xpos,
+                    total * 1.15,
+                    f"scaled (phase overlap) of{ov} ",
+                    ha="center",
+                    va="bottom",
+                    fontsize=8,
+                    color="red", 
+                )
+
+        ax_bar.set_xticks(x)
+        ax_bar.set_xticklabels(labels, rotation=45, ha="right")
+        ax_bar.set_ylabel("Mean duration (ms)")
+        ax_bar.set_title("Mean latency decomposition")
+        ax_bar.set_ylim(bottom=0,
+                    top=max([arr.max() for arr in all_lat_filtered])*1.05)
+        ax_bar.legend(loc="center left", bbox_to_anchor=(1.0, 0.5))
+
+    plt.tight_layout()
+    plt.show()
+
+def timeseries_plotting(
+    grouped: dict,
+    group_by: str = "pre_count",
+    operation_name: str = "Operation",
+    par_included: list = None,
+    include_phases: bool = False,
+    where: dict | None = None,
+    pair_by_msg_id: bool = False,
+):
+    group_keys = sorted(grouped.keys())
+    if par_included is not None:
+        group_keys = [k for k in group_keys if k in par_included]
+    n_subplots = len(group_keys)
+    if n_subplots == 0:
+        print("No valid configurations found.")
+        return None
+
+    fig, axes = plt.subplots(n_subplots, 1, figsize=(10, 4 * n_subplots), sharex=False)
+    if n_subplots == 1:
+        axes = [axes]
+
+    for idx, group_val in enumerate(group_keys):
+        ax = axes[idx]
+        recs = grouped[group_val]
+
+        # Determine which series to plot and legend policy
+        chk_recs = [r for r in recs if r.get("chk")]
+        base_recs = [r for r in recs if not r.get("chk")]
+
+        # If only one record exists, just plot it and suppress legend
+        to_plot = recs
+        if len(recs) == 1:
+            to_plot = recs
+            show_legend = False
+        else:
+            to_plot = chk_recs + base_recs  # CHK first for readability
+            show_legend = len(to_plot) > 1
+
+        for rec in to_plot:
+            y = rec["latencies_ms"]
+            n_samples = len(y)
+            if n_samples == 0:
+                continue
+            x = np.arange(1, n_samples + 1)
+
+            is_chk = bool(rec.get("chk"))
+            label = f"{'CHK' if is_chk else 'Standard'} ({n_samples} ops)" if show_legend else None
+            color = 'coral' if is_chk else 'lightblue'
+
+            ax.plot(x, y, marker='.', linestyle='-', alpha=0.6, label=label, color=color, markersize=3)
+
+            # Average line and annotation
+            avg = float(np.nanmean(y)) if len(y) else np.nan
+            if not np.isnan(avg):
+                ax.axhline(y=avg, color=color, linestyle='--', linewidth=1.5, alpha=0.8)
+                x_text = x[-1] + max(1, int(0.02 * n_samples))
+                ax.text(x_text, avg, f"{avg:.2f}ms", color=color, va='center', ha='left', fontsize=9,
+                        bbox=dict(boxstyle='round,pad=0.3', facecolor='white', edgecolor=color, alpha=0.8))
+
+            # Optional phases
+            if include_phases and rec.get("phases"):
+                for phase_tag, phase_times in rec["phases"].items():
+                    phase_y = np.asarray(phase_times, dtype=float)
+                    if phase_y.size == 0:
+                        continue
+                    x_phase = np.arange(1, phase_y.size + 1)
+                    phase_color = 'darkgreen' if is_chk else 'darkblue'
+                    phase_label = f"{phase_tag}" if show_legend else None
+                    ax.plot(x_phase, phase_y, marker='x', linestyle='--', alpha=0.5,
+                            label=phase_label, markersize=2, color=phase_color)
+                    phase_avg = float(np.nanmean(phase_y))
+                    if not np.isnan(phase_avg):
+                        ax.axhline(y=phase_avg, color=phase_color, linestyle=':', linewidth=1.2, alpha=0.6)
+                        x_text_p = x_phase[-1] + max(1, int(0.02 * x_phase.size))
+                        ax.text(x_text_p, phase_avg, f"{phase_avg:.2f}ms", color=phase_color, va='center', ha='left',
+                                fontsize=9, bbox=dict(boxstyle='round,pad=0.3', facecolor='white', edgecolor=phase_color, alpha=0.8))
+
+        ax.set_ylabel(f"{operation_name} Latency (ms)")
+        ax.set_xlabel("Operation Index")
+        ax.set_title(f"{group_by}={group_val}")
+        if show_legend:
+            ax.legend(fontsize=9, loc='best')
+        ax.grid(alpha=0.3)
+
+    fig.suptitle(f"{operation_name} Latency by Configuration", fontsize=14, y=0.995)
+    plt.tight_layout()
+    plt.savefig(f"{operation_name.lower()}_timeseries_subplots.pdf", format="pdf", bbox_inches="tight")
+    plt.show()
+    return fig
+
+
+def plot_max_throughput_vs_msg_size(
+    series_dict,
+    title="Max sustainable throughput vs message size",
+    x_log=True,
+    y_log=False,
+):
+    """
+    Plot max sustainable throughput vs message size for multiple series.
+
+    series_dict: dict[label -> dict[msg_size -> max_rate]]
+      Example:
+        {
+          "CHK":      {1000: 2800, 10000: 6000},
+          "Standard": {1000: 3500, 10000: 9000},
+        }
+
+    x_log, y_log: whether to use log scale on axes.
+    """
+    plt.figure(figsize=(6, 4))
+
+    # For different markers/styles per line
+    markers = ["o", "s", "D", "^", "v", "P", "X"]
+    linestyles = ["-", "--", "-.", ":"]
+
+    for i, (label, data) in enumerate(series_dict.items()):
+        print(f"Plotting series '{label}' with data: {data}")
+        if not data:
+            continue
+
+        # Sort by message size
+        msg_sizes = sorted(data.keys())
+        max_rates = [data[s] for s in msg_sizes]
+        print(msg_sizes, max_rates)
+
+        marker = markers[i % len(markers)]
+        ls = linestyles[i % len(linestyles)]
+
+        plt.plot(
+            msg_sizes,
+            max_rates,
+            marker=marker,
+            linestyle=ls,
+            label=label,
+        )
+
+    plt.xlabel("Message size (bytes)")
+    plt.ylabel("Max sustainable throughput (msg/s)")
+    plt.title(title)
+
+    if x_log:
+        plt.xscale("log")
+    if y_log:
+        plt.yscale("log")
+
+    plt.grid(True, linestyle="--", alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
