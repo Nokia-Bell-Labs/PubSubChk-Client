@@ -124,6 +124,7 @@ type ClientOptions struct {
 	AutoAckDisabled          bool
 	AsyncClocks              bool
 	AsyncSignatureValidation bool // PubSubChk: if true, signature validation is done after ack, in a separate go routine
+	Silent                   bool // PubSubChk: if true, suppresses log output
 
 }
 
@@ -176,6 +177,7 @@ func NewClientOptions() *ClientOptions {
 		AutoAckDisabled:          false,
 		AsyncClocks:              false, //PubSubChk
 		AsyncSignatureValidation: false, // PubSubChk
+		Silent:                   false, // PubSubChk
 	}
 	return o
 }
@@ -258,6 +260,11 @@ func (o *ClientOptions) SetSecretKey(secretKey []byte) (*ClientOptions, error) {
 	// 	log.Println("PoP signature verified successfully")
 	// }
 	return o, nil
+}
+
+func (o *ClientOptions) SetSilent(silent bool) *ClientOptions {
+	o.Silent = silent
+	return o
 }
 
 // SetCredentialsProvider will set a method to be called by this client when

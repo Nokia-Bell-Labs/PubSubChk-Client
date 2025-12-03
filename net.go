@@ -36,6 +36,7 @@ import (
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/eclipse/paho.mqtt.golang/tracetest"
+	"github.com/eclipse/paho.mqtt.golang/tracetest/bintocsv"
 )
 
 const closedNetConnErrorText = "use of closed network connection" // error string for closed conn (https://golang.org/src/net/error_test.go)
@@ -77,6 +78,7 @@ func connectMQTT(conn io.ReadWriter, cm *packets.ConnectPacket, protocolVersion 
 	}
 
 	rc, sessionPresent, err := verifyCONNACK(conn)
+
 	return rc, sessionPresent, err
 }
 
@@ -103,7 +105,6 @@ func verifyCONNACK(conn io.Reader) (byte, bool, error) {
 		ERROR.Println(NET, "received msg that was not CONNACK")
 		return packets.ErrNetworkError, false, errors.New("non-CONNACK first packet received")
 	}
-
 	DEBUG.Println(NET, "received connack")
 	return msg.ReturnCode, msg.SessionPresent, nil
 }
@@ -207,12 +208,12 @@ func startIncomingComms(conn io.Reader,
 
 			switch m := msg.(type) {
 			case *packets.PingrespPacket:
-				log.Println(m.Qos)
 				switch m.Qos {
 				case 0:
 					c.pingRespReceived()
 					DEBUG.Println(NET, "startIncomingComms: received pingresp")
 				case 1:
+					tracetest.Mark(time.Now().UnixNano(), bintocsv.LookupReceivedFromBroker, c.getClientID(), uint64(m.MessageID))
 					DEBUG.Println(NET, "startIncomingComms: received membership check")
 					// token := c.getToken(m.MessageID)
 					// 	if t, ok := token.(*ChkMultiAckToken); ok {
@@ -222,15 +223,22 @@ func startIncomingComms(conn io.Reader,
 					// 	c.freeID(m.MessageID)
 					// }
 					log.Println("Received membership check response:", m)
+					log.Println("Packet ID Pingresp", m.MessageID)
+
 					c.membershipCheckRespReceived() //PubSubChk
-					for _, ok := range c.membershipCheck(m.Proofs) {
+					for p, ok := range c.membershipCheck(m.Proofs) {
+						log.Println("Membership proof valid?", ok, p)
 						if !ok {
 							log.Println("ERROR: Failed to verify membership proofs - Consider harder disconnection methods")
 						}
 					}
+					c.getToken(m.MessageID).flowComplete()
+					c.freeID(m.MessageID)
+					tracetest.Mark(time.Now().UnixNano(), bintocsv.LookupDone, c.getClientID(), uint64(m.MessageID))
 				case 2:
 					// PubSubChk handle multi acks check
 					log.Println("Startincomingcomms: multiackresp")
+					tracetest.Mark(time.Now().UnixNano(), bintocsv.MultiAckReceivedFromBroker, c.getClientID(), uint64(m.MessageID))
 					token := c.getToken(m.MessageID)
 					if t, ok := token.(*MultiAckToken); ok {
 						DEBUG.Println(NET, "startIncomingComms: received multiackreq token", t)
@@ -263,7 +271,9 @@ func startIncomingComms(conn io.Reader,
 					}
 					if !c.isAsyncClocks() && c.getPubKey() != nil { //PubSubChk
 						tracetest.Mark(time.Now().UnixNano(), SubscribeFetchMetadataStarted, c.getClientID(), uint64(m.MessageID))
-						log.Println("Downloading clocks for new topic(s):", t.subs)
+						if !c.isSilent() {
+							log.Println("Downloading clocks for new topic(s):", t.subs)
+						}
 						joined := strings.Join(t.subs, "&")
 						b64 := base64.StdEncoding.EncodeToString([]byte(joined))
 						resp, err := http.Get(fmt.Sprintf("%s/clocks?topics=%s", TTPAddress, b64))
@@ -276,13 +286,19 @@ func startIncomingComms(conn io.Reader,
 							}
 						}
 						defer resp.Body.Close()
-						clocks := make(map[string]map[PublicKey]uint16)
+						clocks := make(map[string]map[string]uint16)
 						if err := json.NewDecoder(resp.Body).Decode(&clocks); err != nil {
 							log.Println("ERROR: Failed to decode clocks after subscribe:", err)
 						}
 						//This triggers only if the server returns data
 						for topic, pubMap := range clocks {
-							for pubKey, clock := range pubMap {
+							for pubKeyStr, clock := range pubMap {
+								pubKeyBytes, err := base64.StdEncoding.DecodeString(pubKeyStr)
+								if err != nil {
+									log.Println("ERROR: Failed to decode public key:", err)
+									continue
+								}
+								pubKey := *new(PublicKey).Uncompress(pubKeyBytes)
 								c.setClock(pubKey, topic, clock)
 							}
 						}
@@ -502,6 +518,7 @@ type commsFns interface {
 	isAsyncClocks() bool                               // PubSubChk - Check if async clocks is enabled
 	membershipCheck(map[string][]byte) map[string]bool // PubSubChk - Check if membership check is enabled
 	getClientID() string                               // PubSubChk - Get the client ID (for tracing)
+	isSilent() bool                                    // PubSubChk - Check if silent mode is enabled
 }
 
 // startComms initiates goroutines that handles communications over the network connection
@@ -636,7 +653,7 @@ func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.Pub
 			persistOutbound(persist, pa)
 			oboundP <- &PacketAndToken{p: pa, t: nil}
 			// log.Println("Ack sent, time:", time.Now().UnixNano())
-			tracetest.Mark(time.Now().UnixNano(), PubAckSent, client.options.ClientID, uint64(packet.MessageID))
+			// tracetest.Mark(time.Now().UnixNano(), PubAckSent, client.options.ClientID, uint64(packet.MessageID))
 			DEBUG.Println(NET, "done putting puback msg on obound")
 			if client.options.AsyncSignatureValidation {
 				go func() {

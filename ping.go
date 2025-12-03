@@ -80,7 +80,7 @@ func keepalive(c *client, conn io.Writer) {
 
 func membershipcheck(c *client, conn io.Writer) {
 	defer c.workers.Done()
-	log.Println("MembershipCheck worker started")
+	// log.Println("MembershipCheck worker started")
 	DEBUG.Println(PNG, "membership check starting")
 	checkInterval := c.options.MembershipChkInterval
 	timeout := checkInterval * 4

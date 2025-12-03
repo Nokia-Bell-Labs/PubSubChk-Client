@@ -11,6 +11,7 @@ import (
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/eclipse/paho.mqtt.golang/tracetest"
+	"github.com/eclipse/paho.mqtt.golang/tracetest/bintocsv"
 	blst "github.com/supranational/blst/bindings/go"
 	mt "github.com/txaty/go-merkletree"
 )
@@ -92,11 +93,12 @@ func encodeUint16(num uint16) []byte {
 
 func (c *client) membershipCheck(proofs map[string][]byte) map[string]bool {
 	results := make(map[string]bool, len(c.topicRoots))
-
 	topics := make([]string, 0, len(c.topicRoots))
+
 	for topic := range c.topicRoots {
 		topics = append(topics, topic)
 	}
+
 	//Client requests Get root hash for topic 1 and 2 Merkle trees in their latest version
 	reqBodyMap := RootRequest{
 		UserID: c.options.ClientID,
@@ -107,6 +109,7 @@ func (c *client) membershipCheck(proofs map[string][]byte) map[string]bool {
 	if err != nil {
 		log.Printf("Error marshalling request body: %v", err)
 	}
+	tracetest.Mark(time.Now().UnixNano(), bintocsv.LookupRootRequestStarted, c.getClientID(), 0)
 	resp, _ := http.Post(fmt.Sprintf("%s/root", TTPAddress), "application/json", bytes.NewBuffer(reqBodyBytes))
 	defer resp.Body.Close()
 
@@ -115,13 +118,15 @@ func (c *client) membershipCheck(proofs map[string][]byte) map[string]bool {
 	if err != nil {
 		log.Printf("Error decoding is_member: %v", err)
 	}
+	tracetest.Mark(time.Now().UnixNano(), bintocsv.LookupRootRequestReceived, c.getClientID(), 0)
+
 	for topic, member := range isMember {
 		if c.topicRoots[topic] == nil {
 			c.topicRoots[topic] = make(map[uint16][]byte)
 		}
 		c.topicRoots[topic][member.Generation] = member.Hash //store the root hash for the topic
 	}
-
+	tracetest.Mark(time.Now().UnixNano(), bintocsv.LookupProofValidationStarted, c.getClientID(), 0)
 	block := &extPubKey{key: new(PublicKey)}
 	block.key = new(PublicKey).Uncompress(c.options.PublicKey)
 	for topic, topicHash := range c.topicRoots {
@@ -129,13 +134,17 @@ func (c *client) membershipCheck(proofs map[string][]byte) map[string]bool {
 		if err != nil {
 			log.Println("Failed to deserialize proof for topic:", topic)
 		}
+		curr := time.Now()
 		ok, err := mt.Verify(block, proof, topicHash[0], nil)
+		log.Println("Time spent verifying:", time.Since(curr))
+		log.Println("Block:", block, "\nProof:", proof, "\nTopic root hash:", topicHash[0])
 		if err != nil {
 			log.Println("Generic error during verification:", err)
 		} else {
 			results[topic] = ok
 		}
 	}
+	tracetest.Mark(time.Now().UnixNano(), bintocsv.LookupProofValidationDone, c.getClientID(), 0)
 	return results
 }
 

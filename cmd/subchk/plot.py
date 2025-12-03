@@ -5,81 +5,6 @@ import glob
 import os
 from pathlib import Path
 import json
-def load(path):
-    """
-    Always pass a CSV path.
-    - If <path>.parquet exists and is up-to-date, load it.
-    - Otherwise read CSV, write <path>.parquet (i.e., filename.csv.parquet), and return the CSV DataFrame.
-    """
-    path = Path(path)  # CSV path
-    # print("Loading", path)
-    parquet_path = Path(str(path) + ".parquet")  # e.g., file.csv.parquet
-
-    csv_mtime = path.stat().st_mtime if path.exists() else None
-    pq_mtime  = parquet_path.stat().st_mtime if parquet_path.exists() else None
-
-    # Prefer parquet if present and at least as new as the CSV
-    if pq_mtime and (not csv_mtime or pq_mtime >= csv_mtime):
-        try:
-            print("Loading parquet", parquet_path)
-            return pd.read_parquet(parquet_path, engine="pyarrow")
-        except Exception:
-            # If parquet is corrupted or engine missing, fall back to CSV -> (re)write parquet
-            pass
-    print("Loading CSV", path)
-    # CSV path is the source of truth here
-    df = read_csv_fast(path)
-    print("OK", df)
-
-    # Try to persist a parquet sidecar for next runs
-    try:
-        df.to_parquet(parquet_path, engine="pyarrow", compression="zstd", index=False)
-    except Exception:
-        try:
-            df.to_parquet(parquet_path, engine="pyarrow", compression="snappy", index=False)
-        except Exception:
-            try:
-                df.to_parquet(parquet_path, engine="fastparquet", compression="zstd", index=False)
-            except Exception:
-                # last resort: uncompressed parquet
-                df.to_parquet(parquet_path, index=False)
-    return df
-
-
-def read_csv_fast(filename):
-    """
-    Fast CSV loader with tolerant fallback.
-    - Try pyarrow with usecols (fast path).
-    - If columns differ / pyarrow not available, fall back to C engine and normalize.
-    """
-    # filename = Path(filename)
-    usecols = ["timestamp", "reason", "arg"]
-
-    # Fast path: pyarrow + usecols
-    try:
-        df = pd.read_csv(filename)
-    except Exception:
-        # Fallback: C engine; read whole CSV, then select/normalize
-        df = pd.read_csv(
-            filename,
-        )
-        # Case-insensitive mapping to expected columns
-        lower_map = {c.lower(): c for c in df.columns}
-        missing = [c for c in usecols if c not in lower_map]
-        if missing:
-            raise ValueError(
-                f"{filename} missing required columns {missing}. Found: {list(df.columns)}"
-            )
-        df = df[[lower_map[c] for c in usecols]]
-
-    # Enforce numeric dtypes and drop bad rows
-    df["timestamp"] = pd.to_numeric(df["timestamp"], errors="coerce")
-    df["arg"]       = pd.to_numeric(df["arg"], errors="coerce")
-    df = df.dropna(subset=["timestamp", "arg"])
-    df["timestamp"] = df["timestamp"].astype("int64")
-    df["arg"]       = df["arg"].astype("int64")
-
-    return df
 
 def get_throughputs(filtered, timeframe, sort_by_ts=False):
     """
@@ -722,7 +647,7 @@ def gc_latency_comparisons(msg_size):
 def chk_latency_timeseries():
     # Find all subfolders in latency_comparisons
     rows = []
-    for file in glob.glob(os.path.join("lower_backpressure_threshold", "*")+".csv"):
+    for file in glob.glob(os.path.join("latency_comparisons", "*")+".csv"):
         filename = file.split("/")[-1].split(".")[0]
         properties = filename.split("_")[2:] if "trace_chk" in filename else filename.split("_")[1:]
         if len(properties) < 5:
@@ -951,12 +876,26 @@ def latency_barplots(folder):
             "iterations": properties[4]
         }
         rows.append(row)
+    # Check if any files were found
+    if not rows:
+        print(f"ERROR: No trace files found in '{folder}' matching pattern '*_*.csv'")
+        print(f"Expected filenames like: trace_1_1_10000_150_1.csv or trace_chk_1_1_10000_150_1.csv")
+        return
     
     files = pd.DataFrame(rows)
     print("Files found:", files)
+    print(files[["filename", "chk", "msg_size", "batch_size", "iterations"]].head())
 
     # Apply your existing filter
     filtered = files[(files["iterations"] == "1") & (files["msg_size"] == "10000") & (files["batch_size"] == "150")]
+
+    if filtered.empty:
+        print(f"ERROR: No files match the filter criteria:")
+        print(f"  iterations == '1' AND msg_size == '10000' AND batch_size == '150'")
+        print(f"\nAvailable combinations in '{folder}':")
+        print(files.groupby(["msg_size", "batch_size", "iterations"]).size())
+        return
+
     print("Filtered files:", filtered)
     
     # Separate CHK and vanilla files
@@ -2092,16 +2031,116 @@ def plot_max_cpu_memory_bars(folder_pattern="1911_run_*", measurement_overhead_m
     return fig
 
 
-# Update __main__ section:
+
+from plotting.plotting_helper import (
+    SUBSCRIBE_CONFIG,
+    create_operation_config,
+    timeseries_plotting,
+    timeseries,
+    plot_operation_summary,
+)
+
+
 if __name__ == "__main__":
     # gc_latency_comparisons(625) #this works ok
     # for r in [50, 100, 500, 1000, 5000, 10000]:
     #     plot_publish_ticker("lower_backpressure_threshold", rate=r) #works ok
-    #chk_latency_timeseries() # works ok
-    #chk_offered_achieved_throughput() #works ok
-    #latency_barplots("latency_comparisons")
+    # chk_latency_timeseries() # works ok
+    chk_offered_achieved_throughput() #works ok
+    # latency_barplots("latency_comparisons")
     #plot_benchmark_timeseries("1711_memory_cpu_test")
-    plot_max_cpu_memory_bars2("2011_test_run2*", verbose=True)
+    
+    # # plot_max_cpu_memory_bars2("2011_test_run2*", verbose=True)
+    # plot_subscribe_timeseries("../PubSubChk-Server/test/subscribe_*.csv")
+    
+    # # Summary bar plot (last 10 ops only)
+    # plot_subscribe_summary("../PubSubChk-Server/test/subscribe_*.csv", kind="bar")
+    
+    # # Summary box plot
+    # plot_subscribe_summary("../PubSubChk-Server/test/subscribe_*.csv", kind="box")
+    
+    # Lookup analysis (new)
+    # LOOKUP_CONFIG = create_operation_config(
+    # start_reason="LookupStarted",
+    # end_reason="LookupDone",
+    # filename_prefix="climembership_",
+    # phase_defs=[
+    #     ("LookupReceivedFromBroker", "LookupRootRequestStarted", "broker_processing_ms"),
+    #     ("LookupRootRequestStarted", "LookupRootRequestReceived", "root_request_ms"),
+    #     ("LookupProofValidationStarted", "LookupProofValidationDone", "proof_validation_ms"),
+    # ])
+    # MULTIACK_CONFIG = create_operation_config(
+    # start_reason="MultiAckStarted",
+    # end_reason="MultiAckDone",
+    # filename_prefix="climultiack_",
+    # phase_defs=[
+    #     ("MultiAckPubkeyRequestStarted", "MultiAckPubkeyRequestReceived", "pubkey_request_ms"),
+    #     ("MultiAckValidationStarted", "MultiAckValidationDone", "multiack_validation_ms"),
+    #     ("MultiAckStarted", "MultiAckReceivedFromBroker", "broker_processing_ms"),
+    # ])
+
+    # plot_operation_timeseries(
+    #     "../PubSubChk-Server/test/climembership_*.csv",
+    #     LOOKUP_CONFIG,
+    #     group_by="n_sub",
+    #     operation_name="Lookup",
+    #     par_included=[15, 63, 127, 255],
+    #     include_phases=True
+    # )
+
+    # plot_operation_timeseries(
+    #     "../PubSubChk-Server/test/climembership_*.csv",
+    #     LOOKUP_CONFIG,
+    #     group_by="n_topics",
+    #     operation_name="Lookup",
+    #     par_included=[5, 10, 20, 50, 100],
+    #     include_phases=True
+    # )
+    # grouped = timeseries(
+    #     "../PubSubChk-Server/test/climultiack_*.csv",
+    #     MULTIACK_CONFIG,
+    #     group_by="n_sub",
+    #     operation_name="Multiack",
+    #     par_included=[15, 63, 127, 256],
+    #     include_phases=True,
+    # )
+    # timeseries_plotting(
+    #     grouped = grouped,
+    #     group_by="n_sub",
+    #     operation_name="Multiack",
+    #     par_included=[15, 63, 127, 256],
+    #     include_phases=True,
+    # )
+
+    # # plot_operation_summary(
+    # #     "../PubSubChk-Server/test/climembership_*.csv",
+    # #     LOOKUP_CONFIG,
+    # #     group_by="n_sub",
+    # #     operation_name="Lookup",
+    # #     kind="bar",
+    # #     n_samples=20
+    # # )
+    
+    # plot_operation_summary(
+    #     "../PubSubChk-Server/test/climembership_*.csv",
+    #     LOOKUP_CONFIG,
+    #     group_by="n_topics",
+    #     operation_name="Lookup",
+    #     kind="bar",
+    #     n_samples=10
+    # )
+    # plot_operation_summary(
+    #     "../PubSubChk-Server/test/climultiack_*.csv",
+    #     MULTIACK_CONFIG,
+    #     group_by="n_sub",
+    #     operation_name="Multiack",
+    #     kind="bar",
+    #     n_samples=30
+    # )
+
+
+
+
 
     # main()
     # latencies_test()

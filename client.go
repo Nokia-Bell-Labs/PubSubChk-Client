@@ -25,6 +25,7 @@ package mqtt
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/eclipse/paho.mqtt.golang/tracetest"
+	"github.com/eclipse/paho.mqtt.golang/tracetest/bintocsv"
 )
 
 // Client is the interface definition for a Client as used by this
@@ -106,9 +108,9 @@ type Client interface {
 	// ChkMultiAckRequest starts a new request for an aggregate acknowledgement for a specific topic.
 	// Provide a MessageHandler to be executed when an acknowledgement is provided.
 	MultiAckRequest(topics []string, clocks []uint16) Token
-	// ChkLookupRequest starts a new request for a membership lookup. Provide a MessageHandler to be
+	// ChkMembershipRequest starts a new request for a membership lookup. Provide a MessageHandler to be
 	// be executed when a lookup is wanted.
-	// ChkLookupRequest(topics ...string) Token // TODO
+	MembershipRequest(topics []string) Token
 
 	// AddRoute allows you to add a handler for messages on a specific topic
 	// without making a subscription. For example having a different handler
@@ -467,6 +469,7 @@ func (c *client) attemptConnection() (net.Conn, byte, bool, error) {
 		rc, sessionPresent, err = connectMQTT(conn, cm, protocolVersion)
 		if rc == packets.Accepted {
 			tracetest.Mark(time.Now().UnixNano(), ConnectDone, c.options.ClientID, 0)
+			log.Println("Client ", cm.ClientIdentifier, " connected")
 			if err := conn.SetDeadline(time.Time{}); err != nil {
 				ERROR.Println(CLI, "reset deadline following handshake ", err)
 			}
@@ -821,7 +824,7 @@ func (c *client) stopCommsWorkers() chan struct{} {
 func (c *client) MultiAckRequest(topics []string, clocks []uint16) Token {
 	token := newToken(packets.MultiAckreq).(*MultiAckToken)
 	//DEBUG.Println(CLI, "enter MultiAckRequest")
-	log.Println("MultiAckCheck (CONTROLLARE)")
+	tracetest.Mark(time.Now().UnixNano(), bintocsv.MultiAckStarted, c.options.ClientID, uint64(token.messageID))
 	//check that the client is using CHK - else throw error
 	if c.options.SecretKey == nil {
 		token.setError(fmt.Errorf("Client is not using CHK - This message cannot be used"))
@@ -875,6 +878,58 @@ func (c *client) MultiAckRequest(topics []string, clocks []uint16) Token {
 	return token
 }
 
+func (c *client) MembershipRequest(topics []string) Token {
+	ts := time.Now().UnixNano()
+	token := newToken(packets.MembershipCheckreq).(*ChkMembershipToken)
+	if c.options.SecretKey == nil {
+		token.setError(fmt.Errorf("MembershipRequest called but client is not using CHK"))
+		return token
+	}
+	if !c.IsConnected() {
+		token.setError(ErrNotConnected)
+		return token
+	}
+	ping := packets.NewControlPacket(packets.Pingreq).(*packets.PingreqPacket)
+	ping.Qos = 1 // Use Qos field to indicate membership check
+
+	if ping.MessageID == 0 {
+		mID := c.getID(token)
+		if mID == 0 {
+			token.setError(fmt.Errorf("no message IDs available"))
+			return token
+		}
+		ping.MessageID = mID
+		token.messageID = mID
+	}
+	tracetest.Mark(ts, bintocsv.LookupStarted, c.options.ClientID, uint64(ping.MessageID))
+	log.Println("Token:", token, " MID:", token.messageID, token.subs)
+	atomic.StoreInt32(&c.membershipcheckOutstanding, 1)
+	persistOutbound(c.persist, ping)
+
+	switch c.status.ConnectionStatus() {
+	case connecting:
+		DEBUG.Println(CLI, "discarding MembershipRequest (connecting), topics:", topics)
+	case reconnecting:
+		DEBUG.Println(CLI, "discarding MembershipRequest (reconnecting), topics:", topics)
+	case disconnecting:
+		DEBUG.Println(CLI, "discarding MembershipRequest (disconnecting), topics:", topics)
+	default:
+		DEBUG.Println(CLI, "sending MembershipRequest message, topics:", topics)
+		waitTimeout := c.options.WriteTimeout
+		if waitTimeout == 0 {
+			waitTimeout = time.Second * 30
+		}
+		select {
+		case c.oboundP <- &PacketAndToken{p: ping, t: token}:
+		case <-time.After(waitTimeout):
+			token.setError(errors.New("MembershipRequest was broken by timeout"))
+		}
+	}
+
+	DEBUG.Println(CLI, "exit MembershipRequest")
+	return token
+}
+
 // Publish will publish a message with the specified QoS and content
 // to the specified topic.
 // Returns a token to track delivery of the message to the broker
@@ -910,24 +965,39 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 		token.setError(fmt.Errorf("unknown payload type"))
 		return token
 	}
-	//TODO PubSubChk: Set here the Chk options on the publish packet (if anything missing)
 	if c.options.SecretKey != nil {
 		tracetest.Mark(time.Now().UnixNano(), PublishChkMetadataGenerationStarted, c.options.ClientID, uint64(mID))
 		pub.PublicKey = c.options.PublicKey
 
-		v, _ := c.lastClocks.LoadOrStore(topic, &atomic.Uint32{})
+		v, ok := c.lastClocks.Load(topic)
+		if !ok {
+			u := &atomic.Uint32{}
+			u.Store(0)
+			if actual, loaded := c.lastClocks.LoadOrStore(topic, u); loaded {
+				v = actual
+			} else {
+				v = u
+			}
+		}
 		clock := v.(*atomic.Uint32)
 		newClock := clock.Add(1)
 		// log.Println("New clock value for topic", topic, "is", newClock)
 		pub.Clock = uint16(newClock)
 
-		data := append(append(pub.Payload, pub.PublicKey...), encodeUint16(pub.Clock)...)
+		clockBuf := [2]byte{}
+		binary.LittleEndian.PutUint16(clockBuf[:], pub.Clock)
+
+		data := make([]byte, 0, len(pub.Payload)+len(pub.PublicKey)+len(clockBuf))
+		data = append(data, pub.Payload...)
+		data = append(data, pub.PublicKey...)
+		data = append(data, clockBuf[:]...)
+		// data := append(append(pub.Payload, pub.PublicKey...), encodeUint16(pub.Clock)...)
 		pub.Signature = new(Signature).Sign(c.options.SecretKey, data, []byte(DST)).Compress()
-		if !(new(SignatureMinSig).VerifyCompressed(pub.Signature, true, pub.PublicKey, true, data, []byte(DST))) {
-			log.Println("ERROR: Signature generation failed")
-			token.setError(fmt.Errorf("error signing the message"))
-			return token
-		}
+		// if !(new(SignatureMinSig).VerifyCompressed(pub.Signature, true, pub.PublicKey, true, data, []byte(DST))) {
+		// 	log.Println("ERROR: Signature generation failed")
+		// 	token.setError(fmt.Errorf("error signing the message"))
+		// 	return token
+		// }
 		token.clock = pub.Clock
 		tracetest.Mark(time.Now().UnixNano(), PublishChkMetadataGenerationDone, c.options.ClientID, uint64(mID))
 	}
@@ -1454,4 +1524,7 @@ func (c *client) getClientID() string { //PubSubChk
 }
 func (c *client) isChk() (bool, bool) {
 	return c.options.SecretKey != nil, false //for further extension with LtHash
+}
+func (c *client) isSilent() bool {
+	return c.options.Silent
 }

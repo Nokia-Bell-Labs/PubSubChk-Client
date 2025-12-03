@@ -41,7 +41,7 @@ func (pr *PingreqPacket) Write(w io.Writer) error {
 	var body bytes.Buffer
 	var err error
 
-	if pr.Retain { // Use Retain field to store ChkFlag
+	if pr.Qos == 1 { // QoS field to encode MembershipRequest
 		body.Write(encodeUint16(pr.MessageID))
 		for _, topic := range pr.Topics {
 			body.Write(encodeString(topic))

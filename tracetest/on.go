@@ -71,7 +71,7 @@ func Start(w io.Writer) {
 		binary.LittleEndian.PutUint64(header[8:], uint64(t0.UnixNano()))
 		_, _ = writer.Write(header)
 
-		buf := make([]byte, 8+4+8+8) // tsNS(8) | code(4) | id(8) | arg(8) (+ var string)
+		buf := make([]byte, 64) // tsNS(8) | code(4) | id(var) | arg(8)
 		for e := range ch {
 			idx := 0
 			binary.LittleEndian.PutUint16(buf[0:2], uint16(len(e.id)))
@@ -79,9 +79,12 @@ func Start(w io.Writer) {
 			copy(buf[idx:idx+len(e.id)], e.id)
 			idx += len(e.id)
 			binary.LittleEndian.PutUint64(buf[idx:idx+8], uint64(e.tsNS))
-			binary.LittleEndian.PutUint32(buf[idx+8:idx+12], e.code)
-			binary.LittleEndian.PutUint64(buf[idx+12:idx+20], e.arg)
-			_, _ = writer.Write(buf)
+			idx += 8
+			binary.LittleEndian.PutUint32(buf[idx:idx+4], e.code)
+			idx += 4
+			binary.LittleEndian.PutUint64(buf[idx:idx+8], e.arg)
+			idx += 8
+			_, _ = writer.Write(buf[:idx])
 			if writer.Size() > 100<<20 {
 				log.Println(writer.Size())
 			}

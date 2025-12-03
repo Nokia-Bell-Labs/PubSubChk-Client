@@ -201,7 +201,7 @@ func Convert(in string, out string) error {
 	fmt.Fprintln(bw, "id,timestamp,code,reason,arg")
 
 	// Record buffer: 28 bytes (+ var string)
-	rec := make([]byte, 28)
+	rec := make([]byte, 2)
 	for {
 		_, err := io.ReadFull(r, rec)
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
@@ -210,18 +210,24 @@ func Convert(in string, out string) error {
 		if err != nil {
 			log.Fatalf("read record: %v", err)
 		}
-		idLen := binary.LittleEndian.Uint16(rec[0:2])
-		idx := 2
+		idLen := binary.LittleEndian.Uint16(rec)
+		// idx := 2
+
 		id := ""
-		if idLen > 0 && int(idx+int(idLen)) <= len(rec) {
-			id = string(rec[idx : idx+int(idLen)])
+		if idLen > 0 {
+			idBuf := make([]byte, idLen)
+			if _, err := io.ReadFull(r, idBuf); err != nil {
+				log.Fatalf("read id: %v", err)
+			}
+			id = string(idBuf)
 		}
-		idx += int(idLen)
-		ts := int64(binary.LittleEndian.Uint64(rec[idx : idx+8]))
-		idx += 8
-		code := binary.LittleEndian.Uint32(rec[idx : idx+4])
-		idx += 4
-		arg := binary.LittleEndian.Uint64(rec[idx : idx+8])
+		fixedBuf := make([]byte, 20) // tsNS(8) + code(4) + arg(8)
+		if _, err := io.ReadFull(r, fixedBuf); err != nil {
+			log.Fatalf("read fixed part: %v", err)
+		}
+		ts := int64(binary.LittleEndian.Uint64(fixedBuf[0:8]))
+		code := binary.LittleEndian.Uint32(fixedBuf[8:12])
+		arg := binary.LittleEndian.Uint64(fixedBuf[12:20])
 		reason := Codes[code]
 		fmt.Fprintf(bw, "%s,%d,%d,%s,%d\n", id, ts, code, reason, arg)
 	}

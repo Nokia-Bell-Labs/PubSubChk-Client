@@ -70,20 +70,26 @@ func (pr *PingrespPacket) Unpack(b io.Reader) error {
 	case 1:
 		//membership proof
 		log.Println("Unpacking membership proof")
-		//pr.MessageID, err = decodeUint16(b) TODO IMPLEMENT MESSAGE ID
+		pr.MessageID, err = decodeUint16(b)
+		if err != nil {
+			return err
+		}
 		proofs := make(map[string][]byte)
-		read := 0
+		read := 2
 		for read != pr.RemainingLength {
+			log.Println("Remaining: ", pr.RemainingLength-read)
 			var proof []byte
 			var topic string
-			topic, err := decodeString(b)
+			topic, err = decodeString(b)
 			if err != nil {
 				return err
 			}
+			log.Println("Topic decoded", topic)
 			proof, err = decodeBytes(b)
 			if err != nil {
 				return err
 			}
+			log.Println("Proof decoded", proof)
 			proofs[topic] = proof
 			read += 4 + len(proof) + len(topic) //2 bytes for length prefix + length of the proof
 		}

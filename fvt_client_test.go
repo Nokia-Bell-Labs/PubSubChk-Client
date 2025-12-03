@@ -458,8 +458,7 @@ func Test_Multiack(t *testing.T) {
 		t.Fatalf("Error on Client.MultiAckRequest(): %v", token.Error())
 	}
 	multisignatures := token.(*MultiAckToken).signatures
-	//TODO: return broker response in the token and verify here? or verify internally and return result? Both?
-
+	
 	//This section gets the aggregate PK from the key transparency service - we can implement it internally as well.
 	topics := []string{"/test/multiacktopic"}
 	payload, err := json.Marshal(map[string][]string{"topics": topics})
@@ -487,7 +486,7 @@ func Test_Multiack(t *testing.T) {
 	}
 	for topic, pk := range pkMap {
 		pk := new(PublicKey).Uncompress(pk)
-		log.Println(pk.Compress())
+		// log.Println(pk.Compress())
 		//the 1 encoded as uint16 is the clock value. It must be collected from the publish message
 		data := append([]byte("This is the multiack message"), encodeUint16(1)...)
 		if !new(SignatureMinSig).Uncompress(multisignatures[topic].Signature).Verify(true, pk, false, data, []byte(DST)) {

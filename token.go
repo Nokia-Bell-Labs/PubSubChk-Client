@@ -134,6 +134,8 @@ func newToken(tType byte) tokenCompletor {
 		return &DisconnectToken{baseToken: baseToken{complete: make(chan struct{})}}
 	case packets.MultiAckreq:
 		return &MultiAckToken{baseToken: baseToken{complete: make(chan struct{})}}
+	case packets.MembershipCheckreq:
+		return &ChkMembershipToken{baseToken: baseToken{complete: make(chan struct{})}}
 	}
 	return nil
 }
@@ -194,6 +196,9 @@ func (p *PublishToken) MessageID() uint16 {
 }
 func (p *PublishToken) Clock() uint16 { //PubSubChk
 	return p.clock
+}
+func (m *MultiAckToken) Signatures() map[string]packets.MultiAckStruct {
+	return m.signatures
 }
 
 // SubscribeToken is an extension of Token containing the extra fields

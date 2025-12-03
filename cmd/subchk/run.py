@@ -125,28 +125,29 @@ def monitor_cpu_timeseries(procs_roles, csv_path, interval_sec=0.5):
 def testbench():
     # Define asymmetric pub/sub combinations
     pub_sub_configs = [
-        (1, 5),   # 1 pub, 5 subs
-        (1, 10),  # 1 pub, 10 subs
-        (1, 20),  # 1 pub, 20 subs
-        (5, 1),   # 5 pubs, 1 sub
-        (10, 1),  # 10 pubs, 1 sub
-        (20, 1),  # 20 pubs, 1 sub
+        # (1, 5),   # 1 pub, 5 subs
+        # (1, 10),  # 1 pub, 10 subs
+        # (1, 20),  # 1 pub, 20 subs
+        # (5, 1),   # 5 pubs, 1 sub
+        # (10, 1),  # 10 pubs, 1 sub
+        # (20, 1),  # 20 pubs, 1 sub
         (1, 1),   # 1 pub, 1 sub
     ]
     
-    #message_counts = [1000, 10000, 100000, 1000000]
-    message_counts = [1000]
+    message_counts = [1000, 10000, 100000, 1000000]
+    #message_counts = [1000]
     chk_values = ["true", "false"]
     # chk_values = ["false"]
-    #rates = [10, 50, 100, 500, 1000, 5000, 10000]
-    rates=[50]
-    ex_time = 10
+    rates = [10, 50, 100, 500, 1000, 5000, 10000]
+    #rates=[50]
+    ex_time = 5
     results = []
     n_runs = 1
+    async_flag = "true"
     
     for _run in range(n_runs):
         print(f"\n########## TEST RUN {_run+1}/{n_runs} ##########")
-        experiment_name = "2011_test_run2"+str(_run+1)
+        experiment_name = "0212_test_run_throughput"+str(_run+1)
         base_dir = f"cmd/subchk/{experiment_name}"
 
         if not os.path.exists(base_dir):
@@ -165,6 +166,7 @@ def testbench():
                     cmd = ["../PubSubChk-Server/main", 
                         "-out", f"cmd/subchk/{experiment_name}/broker", 
                         "-chk="+chk,
+                        f"-async={async_flag}",
                         "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}",
                         "-memfilename", f"_mem_{n_pubs}_{n_subs}_{message_count}_{rate}"]
                     print(f"Starting broker: {' '.join(cmd)}")
@@ -228,7 +230,8 @@ def testbench():
                         "-chk=" + chk,
                         "-time", str(ex_time),
                         "-out", sub_out,
-                        "-nodeid", f"{sub_id}"
+                        "-nodeid", f"{sub_id}",
+                        f"-async={async_flag}",
                     ]
                     print(f"Starting subscriber {sub_id}/{n_subs}: {' '.join(sub_cmd)}")
                     
@@ -286,6 +289,7 @@ def testbench():
                         "-time", str(ex_time),
                         "-out", pub_out,
                         "-nodeid", f"{pub_id}",
+                        f"-async={async_flag}",
                     ]
                     print(f"Starting publisher {pub_id}/{n_pubs}: {' '.join(pub_cmd)}")
                     

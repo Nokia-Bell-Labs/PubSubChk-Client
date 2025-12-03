@@ -146,11 +146,11 @@ func main() {
 		if *action == "pub" {
 			*publishers = 1
 			*subscribers = 0
-			tot_sub = 0
+			// tot_sub = 0
 		} else if *action == "sub" {
 			*subscribers = 1
 			*publishers = 0
-			tot_pub = 0
+			// tot_pub = 0
 		}
 		// }
 	} else {
