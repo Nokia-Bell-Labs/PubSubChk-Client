@@ -307,6 +307,27 @@ def extract_operation_latencies(params: dict, config: dict, include_phases: bool
 
         sub = sub.sort_values(["arg", "timestamp"], kind="stable")
         wide = sub.pivot_table(index="arg", columns="reason", values="timestamp", aggfunc="first", observed=False)
+        
+        # #fix for message ID wrap-around
+        # sub = sub.sort_values(["timestamp"], kind="stable")
+        # sub["arg"] = sub["arg"].astype("int64")
+        # # Detect wrap-arounds: when arg decreases vs previous arg in time
+        # arg_diff = sub["arg"].diff()
+        # wrap_points = (arg_diff < 0)  # True when we wrapped
+        # # cycle = 0,1,2,... increments every time arg jumps backwards
+        # cycle = wrap_points.cumsum()
+        # sub["arg_cycle"] = sub["arg"] + cycle * (sub["arg"].max() + 1)
+        # print(sub["arg_cycle"])
+        
+        # # Now pivot on arg_cycle instead of arg
+        # wide = sub.pivot_table(
+        #     index="arg_cycle",
+        #     columns="reason",
+        #     values="timestamp",
+        #     aggfunc="first",
+        #     observed=False,
+        # )
+
 
         # main latency
         if start_r in wide.columns and end_r in wide.columns:
@@ -326,7 +347,7 @@ def extract_operation_latencies(params: dict, config: dict, include_phases: bool
                     phases[tag] = ns.to_numpy().tolist()
                 else:
                     phases[tag] = [np.nan] * len(latencies_ms)
-
+    print(type(latencies_ms))
     result = {
         **params,
         "latencies_ms": latencies_ms,
@@ -597,6 +618,665 @@ def max_sustainable_rate(
             result[msg_size] = chosen_value
 
     return result
+
+
+def get_cpu_memory_overhead(
+    folder_pattern: str = "0212_test_*",
+    measurement_overhead_mb: float = 110.0,
+    target_msg_size: int = 1000,
+    target_rate: int = 100,
+    pairs: list = (1, 5, 10, 20),
+):
+    """
+    Aggregate multiple benchmark runs and plot maximum CPU time and memory usage
+    for a fixed (msg_size, rate) configuration, comparing "chk" vs "non-chk"
+    for different numbers of publishers/subscribers.
+
+    Assumptions:
+    - Each *node* has its own CPU log file (e.g., sub1, sub2, ..., pub1, ...).
+    - Brokers are single nodes per run/scenario.
+    - Subscriber-only runs: n_pub == 0, varying n_sub.
+    - Publisher-only runs: n_sub == 0, varying n_pub.
+    - Broker runs:
+        * broker_pub: n_pub in {1,5,10,20}, n_sub == 1
+        * broker_sub: n_sub in {1,5,10,20}, n_pub == 1
+
+    The function:
+    - Takes each node's CPU and memory as a separate sample
+    - Flattens samples across runs and nodes
+    - Computes mean and 95% CI
+    - Produces a 4x2 grid of bar plots
+
+    Parameters
+    ----------
+    folder_pattern : str
+        Glob pattern for run folders (e.g. "1911_run_*").
+    measurement_overhead_mb : float
+        Constant memory overhead (in MB) to subtract from measured heap usage.
+    target_msg_size : int
+        Message size filter (bytes).
+    target_rate : int
+        Message rate filter (messages/second).
+    verbose : bool
+        If True, print basic progress information.
+
+    Returns
+    -------
+    matplotlib.figure.Figure | None
+        The created figure, or None if no matching folders are found.
+    """
+    from typing import Dict, List, Tuple
+
+    import numpy as np
+    import pandas as pd
+    import matplotlib.pyplot as plt
+    from scipy import stats
+
+    BASE_LABEL = "Standard MQTT"
+    CHK_LABEL = "MQTT-Chk"
+
+    # ------------------------------------------------------------------
+    # Helper functions
+    # ------------------------------------------------------------------
+    def _get_max_cpu_per_role(df: pd.DataFrame, role_prefix: str):
+        """
+        From a CPU dataframe, return a list of max CPU times (user+system) per node
+        whose role starts with the given prefix (e.g., 'subscriber', 'publisher', 'broker').
+        Each element of the list corresponds to one node (e.g., subscriber1, subscriber2, ...).
+        """
+        if "role" not in df.columns:
+            return []
+        sub_df = df[df["role"].astype(str).str.startswith(role_prefix)]
+        if sub_df.empty:
+            return []
+        g = sub_df.groupby("role")
+        cpu_vals = (g["user_time_s"].max() + g["system_time_s"].max()).values        
+        wall_times = (g["ts_ns"].max()/1_000_000_000).values
+        return list(zip(cpu_vals, wall_times))
+
+    def _get_max_memory(csv_path: str) -> float:
+        """Return adjusted max heap allocation in KB (measurement overhead subtracted)."""
+        try:
+            df = pd.read_csv(csv_path)
+            if df.empty:
+                return 0.0
+            max_mem_mb = df["heap_alloc_bytes"].max() / (1024**2)
+            return max(0.0, max_mem_mb - measurement_overhead_mb)
+        except Exception as exc:
+            print(f"[WARN] Error reading memory file {csv_path}: {exc}")
+            return 0.0
+
+    # def _compute_stats(values: List[Tuple[float, float]]):
+    #     """
+    #     Compute (mean_cpu, mean_mem) and half-width of 95% CI
+    #     for a list of (cpu, mem) tuples. Empty lists -> zeros.
+    #     """
+    #     if not values:
+    #         return (0.0, 0.0), (0.0, 0.0)
+
+    #     cpu_vals = [v[0] for v in values if v[0] is not None]
+    #     mem_vals = [v[1] for v in values if v[1] is not None]
+
+    #     cpu_mean = float(np.mean(cpu_vals)) if cpu_vals else 0.0
+    #     mem_mean = float(np.mean(mem_vals)) if mem_vals else 0.0
+
+    #     cpu_ci = 0.0
+    #     mem_ci = 0.0
+
+    #     if len(cpu_vals) > 1:
+    #         ci_low, ci_high = stats.t.interval(
+    #             0.95, len(cpu_vals) - 1, loc=cpu_mean, scale=stats.sem(cpu_vals)
+    #         )
+    #         cpu_ci = ci_high - cpu_mean
+
+    #     if len(mem_vals) > 1:
+    #         ci_low, ci_high = stats.t.interval(
+    #             0.95, len(mem_vals) - 1, loc=mem_mean, scale=stats.sem(mem_vals)
+    #         )
+    #         mem_ci = ci_high - mem_mean
+
+    #     return (cpu_mean, mem_mean), (cpu_ci, mem_ci)
+
+    def _attach_mem(samples: List[List[float]], mem_val: float):
+        """
+        Attach a memory value to the first sample with mem == None;
+        if none is available, append a new (None, mem_val) sample.
+        """
+        for s in samples:
+            if s[1] is None:
+                s[1] = mem_val
+                return
+        samples.append([None, mem_val, None])
+
+    def parse_benchmark_filename(filename):
+        basename = os.path.basename(filename).replace(".bin.csv", "").replace(".csv", "")
+        parts = basename.split("_")
+        
+        # Determine if it's a CPU file or memory file
+        if parts[0] == "cpu":
+            # cpu_1_5_100000_1000_1.csv or cpu_chk_1_5_100000_1000_1.csv
+            chk = "chk" in basename
+            offset = 2 if chk else 1
+            return {
+                "type": "cpu",
+                "chk": chk,
+                "n_pub": int(parts[offset]),
+                "n_sub": int(parts[offset + 1]),
+                "msg_size": int(parts[offset + 2]),
+                "rate": int(parts[offset + 3]),
+                "iterations": int(parts[offset + 4]),
+                "filename": filename
+            }
+        elif parts[0] in ["pub", "sub", "broker"] or parts[0].startswith("pub") or parts[0].startswith("sub"):
+            # New format: pub1_mem_1_1_10000_50_1.csv or pub1_chk_mem_1_1_10000_50_1.csv
+            # or: broker_mem_1_1_10000_50_1.csv or broker_chk_mem_1_1_10000_50_1.csv
+            
+            # Extract node type and ID
+            node_str = parts[0]
+            if node_str.startswith("pub"):
+                node_type = "pub"
+                node_id = int(node_str[3:]) if len(node_str) > 3 else 0
+            elif node_str.startswith("sub"):
+                node_type = "sub"
+                node_id = int(node_str[3:]) if len(node_str) > 3 else 0
+            elif node_str == "broker":
+                node_type = "broker"
+                node_id = 0
+            else:
+                return None
+            
+            chk = "chk" in basename
+            
+            # Find where the numbers start (after "mem" or "chk_mem")
+            if chk:
+                offset = 3  # pub1_chk_mem_...
+            else:
+                offset = 2  # pub1_mem_...
+            
+            return {
+                "type": "memory",
+                "node_type": node_type,
+                "node_id": node_id,
+                "chk": chk,
+                "n_pub": int(parts[offset]),
+                "n_sub": int(parts[offset + 1]),
+                "msg_size": int(parts[offset + 2]),
+                "rate": int(parts[offset + 3]),
+                "filename": filename
+            }
+        
+        return None
+    def _mean_cpu_mem_cpu_pct(samples):
+        """
+        samples: list of [cpu_time, wall_time_s, mem_mb]
+        Returns (cpu_mean, cpu_pct_mean, mem_mean).
+        """
+        cpu_vals = []
+        mem_vals = []
+        pct_vals = []
+
+        for s in samples:
+            if not s:
+                continue
+            cpu = s[0]
+            wall = s[2] if len(s) > 2 else None
+            mem = s[1] if len(s) > 1 else None
+
+            if cpu is not None:
+                cpu_vals.append(float(cpu))
+            if mem is not None:
+                mem_vals.append(float(mem))
+            if cpu is not None and wall is not None and wall > 0:
+                pct_vals.append(100.0 * cpu / wall)
+
+        cpu_mean = float(np.mean(cpu_vals)) if np.mean(cpu_vals)>0 else 0.0
+        mem_mean = float(np.mean(mem_vals)) if np.mean(mem_vals)>0 else 0.0
+        cpu_pct_mean = float(np.mean(pct_vals)) if np.mean(pct_vals)>0 else 0.0
+        return cpu_mean, cpu_pct_mean, mem_mean
+    def _fit_linear(x, y):
+        # x and y must be numpy arrays
+        # deg=1 → linear fit: y = a*x + b
+        slope, intercept = np.polyfit(x, y, 1)
+        return float(intercept), float(slope)
+
+    def print_summary_and_overheads(all_runs_data, pairs):
+        """
+        Print:
+        - For each role/direction: CPU time, CPU %, mem vs n (chk & standard)
+        - Overhead of CHK vs Standard: constant + per-client (CPU time, CPU %, mem)
+        """
+
+        row_configs = [
+            ("publisher",  "n_sub", "pub_vs_sub",    "Publisher OVH vs #Subscribers"),
+            ("subscriber", "n_pub", "sub_vs_pub",    "Subscriber OVH vs #Publishers"),
+            ("broker_pub", "n_pub", "broker_vs_pub", "Broker OVH vs #Publishers"),
+            ("broker_sub", "n_sub", "broker_vs_sub", "Broker OVH vs #Subscribers"),
+        ]
+        metric_extractors = {
+            "cpu_time": lambda s: _mean_cpu_mem_cpu_pct(s)[0],
+            "cpu_pct":  lambda s: _mean_cpu_mem_cpu_pct(s)[1],
+            "mem":      lambda s: _mean_cpu_mem_cpu_pct(s)[2],   # assume MB
+        }
+        
+        overheads={}
+        ns = list(pairs)
+
+        for role, vary_col, keyname, title in row_configs:
+            data = all_runs_data[role][vary_col]
+            print("\n===", title, "===")
+
+
+            # 1) Print per-n summaries
+            print("n\tMode\tCPU_time_s\tCPU_pct\tMem_MB")
+            for n in ns:
+                for chk in (False, True):
+                    mode = "CHK" if chk else "Std"
+                    samples = data[chk][n]
+                    cpu_mean, cpu_pct_mean, mem_mean = _mean_cpu_mem_cpu_pct(samples)
+                    print(f"{n}\t{mode}\t{cpu_mean:.3f}\t\t{cpu_pct_mean:.1f}\t{mem_mean:.2f}")
+
+            for metric_name, extractor in metric_extractors.items():
+                ys_std = np.array([extractor(data[False][n]) for n in ns], dtype=float)
+                ys_chk = np.array([extractor(data[True][n]) for n in ns], dtype=float)
+
+                const_std, slope_std = _fit_linear(ns, ys_std)
+                const_chk, slope_chk = _fit_linear(ns, ys_chk)
+
+                const_over = const_chk - const_std
+                slope_over = slope_chk - slope_std
+
+                overheads[(keyname, metric_name)] = (const_over, slope_over)
+
+                # ---- Human-readable prints ----
+                print(f"\n  Standard-only fit ({metric_name}):")
+                print(f"    Constant term:   {const_std:.4f}")
+                print(f"    Per-client term: {slope_std:.6f}")
+
+                print(f"\n  CHK-only fit ({metric_name}):")
+                print(f"    Constant term:   {const_chk:.4f}")
+                print(f"    Per-client term: {slope_chk:.6f}")
+
+                print(f"\n  Overhead ({metric_name}): CHK - Standard")
+                print(f"    Constant overhead:   {const_over:.4f}")
+                print(f"    Per-client overhead: {slope_over:.6f}")
+
+            # ---- Memory evolution plots ----
+            mem_std = [_mean_cpu_mem_cpu_pct(data[False][n])[2] for n in ns]
+            mem_chk = [_mean_cpu_mem_cpu_pct(data[True][n])[2] for n in ns]
+
+            plt.figure(figsize=(5,3))
+            plt.plot(ns, mem_std, marker="o", label="Standard")
+            plt.plot(ns, mem_chk, marker="o", label="CHK")
+            plt.xlabel("Number of clients")
+            plt.ylabel("Memory (MB)")
+            plt.title(title)
+            plt.grid(alpha=0.3)
+            plt.legend()
+            plt.tight_layout()
+            plt.show()
+
+
+        def get_ov(role_key, metric):
+            # default (0,0) if something is missing
+            return overheads.get((role_key, metric), (0.0, 0.0))
+
+        def latex_row(metric_label, metric_key, unit):
+            # constant overheads: publisher, subscriber, broker
+            pubC, _ = get_ov("pub_vs_sub", metric_key)
+            subC, _ = get_ov("sub_vs_pub", metric_key)
+            broC, _ = get_ov("broker_vs_sub", metric_key)  # choose broker_vs_sub as reference
+
+            # per-subscriber overheads: broker (vs subs), publisher (vs subs)
+            _, bro_sub_s = get_ov("broker_vs_sub", metric_key)
+            _, pub_sub_s = get_ov("pub_vs_sub", metric_key)
+
+            # per-publisher overheads: broker (vs pubs), subscriber (vs pubs)
+            _, bro_pub_s = get_ov("broker_vs_pub", metric_key)
+            _, sub_pub_s = get_ov("sub_vs_pub", metric_key)
+
+            return (
+                f"{metric_label} [{unit}] & "
+                f"{pubC:.2f} & {subC:.2f} & {broC:.2f} & "
+                f"{bro_sub_s:.2f} & {pub_sub_s:.2f} & "
+                f"{bro_pub_s:.2f} & {sub_pub_s:.2f} \\\\"
+            )
+
+        lines = []
+        lines.append(r"\begin{table*}[t]")
+        lines.append(r"\centering")
+        lines.append(r"\small")
+        lines.append(r"\begin{tabular}{lcccccccc}")
+        lines.append(r"\toprule")
+        lines.append(
+            r"& \multicolumn{3}{c}{Constant overhead} & "
+            r"\multicolumn{2}{c}{Per-subscriber overhead} & "
+            r"\multicolumn{2}{c}{Per-publisher overhead} \\"
+        )
+        lines.append(
+            r"\cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}"
+        )
+        lines.append(
+            r"Role & Publisher & Subscriber & Broker & Broker & Publisher & Broker & Subscriber \\"
+        )
+        lines.append(r"\midrule")
+
+        # rows for CPU time, CPU %, Memory
+        lines.append(latex_row("CPU time", "cpu_time", "s"))
+        lines.append(latex_row("CPU load", "cpu_pct", r"\%"))
+        lines.append(latex_row("Memory",   "mem",     "MB"))
+
+        lines.append(r"\bottomrule")
+        lines.append(r"\end{tabular}")
+        lines.append(r"\caption{Memory and CPU cost of the three parties.}")
+        lines.append(r"\label{tab:mqtt_chk_overhead}")
+        lines.append(r"\end{table*}")
+
+        print("\n\n===== LATEX TABLE =====\n")
+        print("\n".join(lines))
+
+        
+        
+
+    # ------------------------------------------------------------------
+    # Find all run folders
+    # ------------------------------------------------------------------
+    run_folders = sorted(glob.glob(folder_pattern))
+    print(f"Found {len(run_folders)} run folders: {run_folders}")
+
+    # ------------------------------------------------------------------
+    # Global data layout:
+    # all_runs_data[role][vary_col][chk][n] -> list[[cpu, mem], ...]
+    # ------------------------------------------------------------------
+
+    row_configs = [
+        ("publisher", "n_sub", "Publisher", "Subscribers"),
+        ("subscriber", "n_pub", "Subscriber", "Publishers"),
+        ("broker_pub", "n_pub", "Broker", "Publishers"),
+        ("broker_sub", "n_sub", "Broker", "Subscribers"),
+    ]
+
+    all_runs_data: Dict[str, Dict[str, Dict[bool, Dict[int, List[List[float]]]]]] = {}
+    for role, vary_col, _, _ in row_configs:
+        all_runs_data.setdefault(role, {})
+        all_runs_data[role][vary_col] = {
+            False: {n: [] for n in pairs},
+            True: {n: [] for n in pairs},
+        }
+
+    # ------------------------------------------------------------------
+    # Process each run folder
+    # ------------------------------------------------------------------
+    for folder in run_folders:
+        print(f"\nProcessing folder: {folder}")
+
+        cpu_files = glob.glob(os.path.join(folder, "cpu_*.csv"))
+        # print(len(cpu_files))
+        mem_files = glob.glob(os.path.join(folder, "*_mem_*.csv"))
+        
+        cpu_meta = [parse_benchmark_filename(f) for f in cpu_files]
+        cpu_meta = [m for m in cpu_meta if m is not None]
+        # for m in cpu_meta:
+        #     print(m)
+        mem_meta = [parse_benchmark_filename(f) for f in mem_files]    
+        mem_meta = [m for m in mem_meta if m is not None]
+        cpu_df = pd.DataFrame(cpu_meta)
+        mem_df = pd.DataFrame(mem_meta)
+        if not cpu_df.empty:
+            cpu_df = cpu_df[
+                (cpu_df["msg_size"] == target_msg_size)
+                & (cpu_df["rate"] == target_rate)
+            ]
+
+        if not mem_df.empty:
+            mem_df = mem_df[
+                (mem_df["msg_size"] == target_msg_size)
+                & (mem_df["rate"] == target_rate)
+            ]
+        # ---------------- CPU ----------------
+        for _, row in cpu_df.iterrows():
+            n_pub = int(row["n_pub"])
+            n_sub = int(row["n_sub"])
+            chk = bool(row["chk"])
+            filename = row["filename"]
+
+            try:
+                df_cpu = pd.read_csv(filename)
+            except Exception as exc:
+                print(f"[WARN] Cannot read CPU file {filename}: {exc}")
+                continue
+
+            print("AA")
+            # Publisher nodes: vary n_sub, n_pub == 1
+            if n_pub == 1 and n_sub in pairs:
+                for (cpu_val, wall_time) in _get_max_cpu_per_role(df_cpu, "publisher"):
+                    all_runs_data["publisher"]["n_sub"][chk][n_sub].append([cpu_val, None, wall_time])
+
+            # Subscriber nodes: vary n_sub, n_pub == 0
+            if n_sub == 1 and n_pub in pairs:
+                for (cpu_val, wall_time) in _get_max_cpu_per_role(df_cpu, "subscriber"):
+                    all_runs_data["subscriber"]["n_pub"][chk][n_pub].append([cpu_val, None, wall_time])
+
+            # Broker when varying n_pub (broker_pub): n_sub fixed to 1
+            if n_sub == 1 and n_pub in pairs:
+                for (cpu_val, wall_time) in _get_max_cpu_per_role(df_cpu, "broker"):
+                    all_runs_data["broker_pub"]["n_pub"][chk][n_pub].append([cpu_val, None, wall_time])
+
+            # Broker when varying n_sub (broker_sub): n_pub fixed to 1
+            if n_pub == 1 and n_sub in pairs:
+                for (cpu_val, wall_time) in _get_max_cpu_per_role(df_cpu, "broker"):
+                    all_runs_data["broker_sub"]["n_sub"][chk][n_sub].append([cpu_val, None, wall_time])
+
+        # ---------------- Memory ----------------
+        for _, row in mem_df.iterrows():
+            node_type = row["node_type"]
+            n_pub = int(row["n_pub"])
+            n_sub = int(row["n_sub"])
+            chk = bool(row["chk"])
+            filename = row["filename"]
+            
+            mem_val = _get_max_memory(filename)
+            # Publisher memory (vary n_pub, n_sub == 1)
+            if node_type == "pub" and n_pub == 1 and n_sub in pairs:
+                samples = all_runs_data["publisher"]["n_sub"][chk][n_sub]
+                _attach_mem(samples, mem_val)
+
+            # Subscriber memory (vary n_sub, n_pub == 1)
+            if node_type == "sub" and n_sub == 1 and n_pub in pairs:
+                samples = all_runs_data["subscriber"]["n_pub"][chk][n_pub]
+                _attach_mem(samples, mem_val)
+
+            # Broker memory when varying n_pub (n_sub == 1)
+            if node_type == "broker" and n_pub in pairs and n_sub == 1:
+                samples = all_runs_data["broker_pub"]["n_pub"][chk][n_pub]
+                _attach_mem(samples, mem_val)
+
+            # Broker memory when varying n_sub (n_pub == 1)
+            if node_type == "broker" and n_sub in pairs and n_pub == 1:
+                samples = all_runs_data["broker_sub"]["n_sub"][chk][n_sub]
+                _attach_mem(samples, mem_val)
+    for t, v in all_runs_data.items():
+        print(t, v)
+
+    print_summary_and_overheads(all_runs_data, pairs)
+
+
+
+    # # ------------------------------------------------------------------
+    # # Precompute shared y-limits
+    # # ------------------------------------------------------------------
+    # all_cpu_vals = []
+    # all_mem_vals = []
+    # all_cpu_cis = []
+    # all_mem_cis = []
+
+    # for role, vary_col, _, _ in row_configs:
+    #     for chk in (False, True):
+    #         for n in pairs:
+    #             (cpu_mean, mem_mean), (cpu_ci, mem_ci) = _compute_stats(
+    #                 all_runs_data[role][vary_col][chk][n]
+    #             )
+    #             all_cpu_vals.append(cpu_mean)
+    #             all_mem_vals.append(mem_mean)
+    #             all_cpu_cis.append(cpu_ci)
+    #             all_mem_cis.append(mem_ci)
+
+    # cpu_max = (
+    #     max(
+    #         (v + ci for v, ci in zip(all_cpu_vals, all_cpu_cis) if v > 0),
+    #         default=1.0,
+    #     )
+    #     * 1.2
+    # )
+    # mem_max = (
+    #     max(
+    #         (v + ci for v, ci in zip(all_mem_vals, all_mem_cis) if v > 0),
+    #         default=1.0,
+    #     )
+    #     * 1.2
+    # )
+
+    # # ------------------------------------------------------------------
+    # # Plot
+    # # ------------------------------------------------------------------
+    # fig, axes = plt.subplots(4, 2, figsize=(14, 16))
+    # x_values = list(pairs)
+    # x_pos = np.arange(len(x_values))
+    # width = 0.35
+
+    # for row_idx, (role, vary_col, node_label, vary_label) in enumerate(row_configs):
+    #     data = all_runs_data[role][vary_col]
+
+    #     stats_no_chk = [_compute_stats(data[False][x]) for x in x_values]
+    #     stats_chk = [_compute_stats(data[True][x]) for x in x_values]
+
+    #     cpu_no_chk = [s[0][0] for s in stats_no_chk]
+    #     cpu_chk = [s[0][0] for s in stats_chk]
+    #     mem_no_chk = [s[0][1] for s in stats_no_chk]
+    #     mem_chk = [s[0][1] for s in stats_chk]
+
+    #     cpu_ci_no_chk = [s[1][0] for s in stats_no_chk]
+    #     cpu_ci_chk = [s[1][0] for s in stats_chk]
+    #     mem_ci_no_chk = [s[1][1] for s in stats_no_chk]
+    #     mem_ci_chk = [s[1][1] for s in stats_chk]
+
+    #     # ---------------- CPU subplot (left) ----------------
+    #     ax_cpu = axes[row_idx, 0]
+
+    #     ax_cpu.bar(
+    #         x_pos - width / 2,
+    #         cpu_no_chk,
+    #         width,
+    #         yerr=cpu_ci_no_chk,
+    #         capsize=5,
+    #         label=BASE_LABEL,
+    #         color="lightblue",
+    #     )
+    #     ax_cpu.bar(
+    #         x_pos + width / 2,
+    #         cpu_chk,
+    #         width,
+    #         yerr=cpu_ci_chk,
+    #         capsize=5,
+    #         label=CHK_LABEL,
+    #         color="coral",
+    #     )
+
+    #     # Difference labels
+    #     for i, (v_base, v_chk, ci_base, ci_chk) in enumerate(
+    #         zip(cpu_no_chk, cpu_chk, cpu_ci_no_chk, cpu_ci_chk)
+    #     ):
+    #         if v_base > 0 and v_chk > 0:
+    #             diff_abs = v_chk - v_base
+    #             diff_pct = (diff_abs / v_base) * 100.0
+
+    #             y_text = max(v_base + ci_base, v_chk + ci_chk) + cpu_max * 0.02
+    #             sign = "+" if diff_abs >= 0 else ""
+    #             color = "darkred" if diff_abs > 0 else "darkgreen"
+
+    #             ax_cpu.text(
+    #                 x_pos[i],
+    #                 y_text,
+    #                 f"{sign}{diff_abs:.2f}s\n({sign}{diff_pct:.1f}%)",
+    #                 ha="center",
+    #                 va="bottom",
+    #                 fontsize=8,
+    #                 color=color,
+    #             )
+
+    #     ax_cpu.set_ylabel("Max CPU Time (s)")
+    #     ax_cpu.set_title(f"{node_label} - CPU Time")
+    #     ax_cpu.set_xticks(x_pos)
+    #     ax_cpu.set_xticklabels(x_values)
+    #     ax_cpu.set_xlabel(f"Number of {vary_label}")
+    #     ax_cpu.set_ylim(0, cpu_max)
+    #     ax_cpu.legend()
+    #     ax_cpu.grid(axis="y", alpha=0.3)
+
+    #     # ---------------- Memory subplot (right) ----------------
+    #     ax_mem = axes[row_idx, 1]
+
+    #     ax_mem.bar(
+    #         x_pos - width / 2,
+    #         mem_no_chk,
+    #         width,
+    #         yerr=mem_ci_no_chk,
+    #         capsize=5,
+    #         label=BASE_LABEL,
+    #         color="lightblue",
+    #     )
+    #     ax_mem.bar(
+    #         x_pos + width / 2,
+    #         mem_chk,
+    #         width,
+    #         yerr=mem_ci_chk,
+    #         capsize=5,
+    #         label=CHK_LABEL,
+    #         color="coral",
+    #     )
+
+    #     for i, (v_base, v_chk, ci_base, ci_chk) in enumerate(
+    #         zip(mem_no_chk, mem_chk, mem_ci_no_chk, mem_ci_chk)
+    #     ):
+    #         if v_base > 0 and v_chk > 0:
+    #             diff_abs = v_chk - v_base
+    #             diff_pct = (diff_abs / v_base) * 100.0
+
+    #             y_text = max(v_base + ci_base, v_chk + ci_chk) + mem_max * 0.02
+    #             sign = "+" if diff_abs >= 0 else ""
+    #             color = "darkred" if diff_abs > 0 else "darkgreen"
+
+    #             ax_mem.text(
+    #                 x_pos[i],
+    #                 y_text,
+    #                 f"{sign}{diff_abs:.1f}MB\n({sign}{diff_pct:.1f}%)",
+    #                 ha="center",
+    #                 va="bottom",
+    #                 fontsize=8,
+    #                 color=color,
+    #             )
+
+    #     ax_mem.set_ylabel("Max Memory (MB)")
+    #     ax_mem.set_title(f"{node_label} - Memory Usage")
+    #     ax_mem.set_xticks(x_pos)
+    #     ax_mem.set_xticklabels(x_values)
+    #     ax_mem.set_xlabel(f"Number of {vary_label}")
+    #     ax_mem.set_ylim(0, mem_max)
+    #     ax_mem.legend()
+    #     ax_mem.grid(axis="y", alpha=0.3)
+
+    # fig.suptitle(
+    #     f"Maximum CPU Time and Memory Usage (Mean ± 95% CI, n={len(run_folders)} runs)\n"
+    #     f"(Message Size: {target_msg_size} B, Rate: {target_rate} msg/s)",
+    #     fontsize=16,
+    #     y=0.995,
+    # )
+    # plt.tight_layout()
+    # plt.savefig(
+    #     "max_cpu_memory_bars_multiruns.pdf", format="pdf", bbox_inches="tight"
+    # )
+    # plt.show()
+
+    # return fig
 
 
 
@@ -1004,7 +1684,7 @@ def violin_with_phase_bars(
         all_lat_filtered.append(lat_filtered)
         all_phase_means.append(final_means)
         all_totals.append(total_mean)
-        labels.append(f"{rec.get('n_pub','?')}P-{rec.get('n_sub','?')}S")
+        labels.append(f"{'MQTT' if not rec.get('chk') else 'PubSubChk'}")
         overshoot_flags.append(overshoot)
 
 
@@ -1028,11 +1708,11 @@ def violin_with_phase_bars(
         showextrema=True,
     )
     ax_vio.set_xticks(positions)
-    ax_vio.set_xticklabels(labels, rotation=45, ha="right")
+    ax_vio.set_xticklabels(labels, rotation=0, ha="center")
     ax_vio.set_ylabel("Latency (ms)")
     ax_vio.set_ylim(bottom=0,
                     top=max([arr.max() for arr in all_lat_filtered])*1.05)
-    ax_vio.set_title(f"{title_prefix} distribution\n({filter_percentile}th pct filter)")
+    ax_vio.set_title(f"{title_prefix} distribution")
 
     # Annotate violin means (just for visual reference)
     for xpos, arr in zip(positions, all_lat_filtered):
@@ -1115,7 +1795,7 @@ def violin_with_phase_bars(
                 )
 
         ax_bar.set_xticks(x)
-        ax_bar.set_xticklabels(labels, rotation=45, ha="right")
+        ax_bar.set_xticklabels(labels, rotation=0, ha="center")
         ax_bar.set_ylabel("Mean duration (ms)")
         ax_bar.set_title("Mean latency decomposition")
         ax_bar.set_ylim(bottom=0,

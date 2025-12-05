@@ -134,20 +134,20 @@ def testbench():
         (1, 1),   # 1 pub, 1 sub
     ]
     
-    message_counts = [1000, 10000, 100000, 1000000]
-    #message_counts = [1000]
-    chk_values = ["true", "false"]
+    message_counts = [10000]#, 10000, 100000, 1000000]
+    # message_counts = [1000]
+    chk_values = ["true"]#, "false"]
     # chk_values = ["false"]
-    rates = [10, 50, 100, 500, 1000, 5000, 10000]
-    #rates=[50]
-    ex_time = 5
+    # rates = [10, 50, 100, 500, 1000, 5000, 10000]
+    rates=[2000]#, 2000, 3000]
+    ex_time = 60
     results = []
     n_runs = 1
     async_flag = "true"
     
     for _run in range(n_runs):
         print(f"\n########## TEST RUN {_run+1}/{n_runs} ##########")
-        experiment_name = "0212_test_run_throughput"+str(_run+1)
+        experiment_name = "0212_throughput"+str(_run+1)
         base_dir = f"cmd/subchk/{experiment_name}"
 
         if not os.path.exists(base_dir):
