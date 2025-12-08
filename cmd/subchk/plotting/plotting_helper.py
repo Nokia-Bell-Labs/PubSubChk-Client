@@ -1100,186 +1100,6 @@ def get_cpu_memory_overhead(
     print_summary_and_overheads(all_runs_data, pairs)
 
 
-
-    # # ------------------------------------------------------------------
-    # # Precompute shared y-limits
-    # # ------------------------------------------------------------------
-    # all_cpu_vals = []
-    # all_mem_vals = []
-    # all_cpu_cis = []
-    # all_mem_cis = []
-
-    # for role, vary_col, _, _ in row_configs:
-    #     for chk in (False, True):
-    #         for n in pairs:
-    #             (cpu_mean, mem_mean), (cpu_ci, mem_ci) = _compute_stats(
-    #                 all_runs_data[role][vary_col][chk][n]
-    #             )
-    #             all_cpu_vals.append(cpu_mean)
-    #             all_mem_vals.append(mem_mean)
-    #             all_cpu_cis.append(cpu_ci)
-    #             all_mem_cis.append(mem_ci)
-
-    # cpu_max = (
-    #     max(
-    #         (v + ci for v, ci in zip(all_cpu_vals, all_cpu_cis) if v > 0),
-    #         default=1.0,
-    #     )
-    #     * 1.2
-    # )
-    # mem_max = (
-    #     max(
-    #         (v + ci for v, ci in zip(all_mem_vals, all_mem_cis) if v > 0),
-    #         default=1.0,
-    #     )
-    #     * 1.2
-    # )
-
-    # # ------------------------------------------------------------------
-    # # Plot
-    # # ------------------------------------------------------------------
-    # fig, axes = plt.subplots(4, 2, figsize=(14, 16))
-    # x_values = list(pairs)
-    # x_pos = np.arange(len(x_values))
-    # width = 0.35
-
-    # for row_idx, (role, vary_col, node_label, vary_label) in enumerate(row_configs):
-    #     data = all_runs_data[role][vary_col]
-
-    #     stats_no_chk = [_compute_stats(data[False][x]) for x in x_values]
-    #     stats_chk = [_compute_stats(data[True][x]) for x in x_values]
-
-    #     cpu_no_chk = [s[0][0] for s in stats_no_chk]
-    #     cpu_chk = [s[0][0] for s in stats_chk]
-    #     mem_no_chk = [s[0][1] for s in stats_no_chk]
-    #     mem_chk = [s[0][1] for s in stats_chk]
-
-    #     cpu_ci_no_chk = [s[1][0] for s in stats_no_chk]
-    #     cpu_ci_chk = [s[1][0] for s in stats_chk]
-    #     mem_ci_no_chk = [s[1][1] for s in stats_no_chk]
-    #     mem_ci_chk = [s[1][1] for s in stats_chk]
-
-    #     # ---------------- CPU subplot (left) ----------------
-    #     ax_cpu = axes[row_idx, 0]
-
-    #     ax_cpu.bar(
-    #         x_pos - width / 2,
-    #         cpu_no_chk,
-    #         width,
-    #         yerr=cpu_ci_no_chk,
-    #         capsize=5,
-    #         label=BASE_LABEL,
-    #         color="lightblue",
-    #     )
-    #     ax_cpu.bar(
-    #         x_pos + width / 2,
-    #         cpu_chk,
-    #         width,
-    #         yerr=cpu_ci_chk,
-    #         capsize=5,
-    #         label=CHK_LABEL,
-    #         color="coral",
-    #     )
-
-    #     # Difference labels
-    #     for i, (v_base, v_chk, ci_base, ci_chk) in enumerate(
-    #         zip(cpu_no_chk, cpu_chk, cpu_ci_no_chk, cpu_ci_chk)
-    #     ):
-    #         if v_base > 0 and v_chk > 0:
-    #             diff_abs = v_chk - v_base
-    #             diff_pct = (diff_abs / v_base) * 100.0
-
-    #             y_text = max(v_base + ci_base, v_chk + ci_chk) + cpu_max * 0.02
-    #             sign = "+" if diff_abs >= 0 else ""
-    #             color = "darkred" if diff_abs > 0 else "darkgreen"
-
-    #             ax_cpu.text(
-    #                 x_pos[i],
-    #                 y_text,
-    #                 f"{sign}{diff_abs:.2f}s\n({sign}{diff_pct:.1f}%)",
-    #                 ha="center",
-    #                 va="bottom",
-    #                 fontsize=8,
-    #                 color=color,
-    #             )
-
-    #     ax_cpu.set_ylabel("Max CPU Time (s)")
-    #     ax_cpu.set_title(f"{node_label} - CPU Time")
-    #     ax_cpu.set_xticks(x_pos)
-    #     ax_cpu.set_xticklabels(x_values)
-    #     ax_cpu.set_xlabel(f"Number of {vary_label}")
-    #     ax_cpu.set_ylim(0, cpu_max)
-    #     ax_cpu.legend()
-    #     ax_cpu.grid(axis="y", alpha=0.3)
-
-    #     # ---------------- Memory subplot (right) ----------------
-    #     ax_mem = axes[row_idx, 1]
-
-    #     ax_mem.bar(
-    #         x_pos - width / 2,
-    #         mem_no_chk,
-    #         width,
-    #         yerr=mem_ci_no_chk,
-    #         capsize=5,
-    #         label=BASE_LABEL,
-    #         color="lightblue",
-    #     )
-    #     ax_mem.bar(
-    #         x_pos + width / 2,
-    #         mem_chk,
-    #         width,
-    #         yerr=mem_ci_chk,
-    #         capsize=5,
-    #         label=CHK_LABEL,
-    #         color="coral",
-    #     )
-
-    #     for i, (v_base, v_chk, ci_base, ci_chk) in enumerate(
-    #         zip(mem_no_chk, mem_chk, mem_ci_no_chk, mem_ci_chk)
-    #     ):
-    #         if v_base > 0 and v_chk > 0:
-    #             diff_abs = v_chk - v_base
-    #             diff_pct = (diff_abs / v_base) * 100.0
-
-    #             y_text = max(v_base + ci_base, v_chk + ci_chk) + mem_max * 0.02
-    #             sign = "+" if diff_abs >= 0 else ""
-    #             color = "darkred" if diff_abs > 0 else "darkgreen"
-
-    #             ax_mem.text(
-    #                 x_pos[i],
-    #                 y_text,
-    #                 f"{sign}{diff_abs:.1f}MB\n({sign}{diff_pct:.1f}%)",
-    #                 ha="center",
-    #                 va="bottom",
-    #                 fontsize=8,
-    #                 color=color,
-    #             )
-
-    #     ax_mem.set_ylabel("Max Memory (MB)")
-    #     ax_mem.set_title(f"{node_label} - Memory Usage")
-    #     ax_mem.set_xticks(x_pos)
-    #     ax_mem.set_xticklabels(x_values)
-    #     ax_mem.set_xlabel(f"Number of {vary_label}")
-    #     ax_mem.set_ylim(0, mem_max)
-    #     ax_mem.legend()
-    #     ax_mem.grid(axis="y", alpha=0.3)
-
-    # fig.suptitle(
-    #     f"Maximum CPU Time and Memory Usage (Mean ± 95% CI, n={len(run_folders)} runs)\n"
-    #     f"(Message Size: {target_msg_size} B, Rate: {target_rate} msg/s)",
-    #     fontsize=16,
-    #     y=0.995,
-    # )
-    # plt.tight_layout()
-    # plt.savefig(
-    #     "max_cpu_memory_bars_multiruns.pdf", format="pdf", bbox_inches="tight"
-    # )
-    # plt.show()
-
-    # return fig
-
-
-
 def timeseries(
     dir_pattern: str, 
     config: dict,
@@ -1753,8 +1573,9 @@ def violin_with_phase_bars(
         spacing = 0.5
         x = np.arange(n) * spacing  # one bar per rec
         
-        cmap = plt.get_cmap("tab20")
-        color_map = {tag: cmap(i) for i, tag in enumerate(phase_order)}
+        # cmap = plt.get_cmap("tab20")
+        cmap = ["coral", "salmon", "orange", "lightblue"]
+        color_map = {tag: cmap[i] for i, tag in enumerate(phase_order)}
 
         bottom = np.zeros(len(all_phase_means))
 
@@ -1804,6 +1625,170 @@ def violin_with_phase_bars(
 
     plt.tight_layout()
     plt.show()
+
+from collections import defaultdict
+
+def comparisons_barplots(async_folder: str, sync_folder: str):
+    ASYNC_CONFIG = create_operation_config(
+        start_reason="PublishStarted", #add multiple start reasons
+        end_reason="PubAckSent",
+        filename_prefix=["pub1_", "sub1_", "broker_"],
+        phase_defs=[
+            ("PublishChkMetadataGenerationStarted", "PublishChkMetadataGenerationDone", "pub-side-signature"),
+            # ("BrokerPublishRecvChkMetadataStarted", "BrokerPublishClockChkDone", "broker-side-validation"),
+            # ("PublishSent", "PublishRecvStarted", "protocol"),
+            # ("PublishSigValidationStarted", "PublishClockChkDone", "validation"),
+            ("PubAckSigGenStarted", "PubAckSigGenDone", "subscriber-ack-signature"),
+            ]
+    )
+    SYNC_CONFIG = create_operation_config(
+        start_reason="PublishStarted", #add multiple start reasons
+        end_reason="PubAckSent",
+        filename_prefix=["pub1_", "sub1_", "broker_"],
+        phase_defs=[
+            ("PublishChkMetadataGenerationStarted", "PublishChkMetadataGenerationDone", "pub-side-signature"),
+            ("BrokerPublishRecvChkMetadataStarted", "BrokerPublishRecvChkMetadataDone", "broker-side-validation"),
+            ("PublishSigValidationStarted", "PublishClockChkDone", "sub-side-validation"),
+            ("PubAckSigGenStarted", "PubAckSigGenDone", "subscriber-ack-signature"),
+            ]
+    )
+    file_parameters = ["n_pub", "n_sub", "msg_size", "msg_rate"]
+    filters = {"n_pub": 1, "n_sub": 1, "msg_size": 1000, "msg_rate": 50, "chk": True}
+    bars = {}
+    for (name, CONFIG), folder in zip({"PubSubChk-Optimal": ASYNC_CONFIG, "PubSubChk-Full": SYNC_CONFIG}.items(), [async_folder, sync_folder]):
+        file_list = glob.glob(folder)
+        properties = []
+        for f in file_list:
+            p = filename_parser(f, CONFIG["filename_prefix"], file_parameters)
+            if not p:
+                continue
+            properties.append(p)
+        #group per run (correlated parameters)
+        group_key_fields = ["n_pub", "n_sub", "msg_size", "msg_rate", "chk"]
+        runs = defaultdict(list)
+        for p in properties:
+            key = tuple(p.get(k) for k in group_key_fields)
+            runs[key].append(p)
+        run_list = [aggregate_runs(ps) for ps in runs.values()]
+        filtered_runs = [r for r in run_list if run_matches(r, filters)]
+
+        records = []
+        for r in filtered_runs:
+            print("Processing run with files:", r["filename"])
+            a = extract_operation_latencies(
+                r,                # params dict, with filename = [pub_file, sub_file, ...]
+                CONFIG,
+                include_phases=True,
+                group_by_arg=True
+            )
+            records.append(a)
+        if len(records)>1:
+            print("ERROR - Longer records table")
+            for r in records:
+                print(r)
+        else:
+            # calculate the mean latency (total and per-operation)
+            rec = records[0]
+            phase_order = [tag for _, _, tag in CONFIG.get("phase_defs", [])]
+            lat = np.asarray(rec.get("latencies_ms", []), float)
+            phases = rec.get("phases", {})
+            if lat.size == 0:
+                continue
+
+            # filtering
+            cutoff = np.percentile(lat, 99)
+            mask = lat <= cutoff
+            lat_filtered = lat[mask]
+            if lat_filtered.size == 0:
+                continue
+
+            total_mean = float(np.nanmean(lat_filtered))
+
+            # phase means ----
+            raw_means = {}
+            for tag in phase_order:
+                vals = np.asarray(phases.get(tag, []), float)
+
+                if vals.size == lat.size:
+                    vals = vals[mask]
+                if vals.size == 0 or np.all(np.isnan(vals)):
+                    m = 0.0
+                else:
+                    m = float(np.nanmean(vals))
+                raw_means[tag] = max(m, 0.0)
+
+            # ---- 3) Adjust phases so sum <= total_mean, preferring equality ----
+            # non_proto_tags = [t for t in phase_order if t != proto_tag]
+            # base_proto = raw_means.get(proto_tag, 0.0)
+            crypto_lat = sum(raw_means[t] for t in phase_order)
+            # sum_all = sum_non_proto + base_proto
+            # overshoot = 0
+            # if sum_all > total_mean + 1e-9:
+            #     overshoot = sum_all-total_mean 
+
+            final_means = {}
+
+            # if sum_all <= 0:
+            #     # degenerate case: nothing measured
+            #     for t in phase_order:
+            #         final_means[t] = 0.0
+
+            print(crypto_lat, total_mean)
+            protocol = max(total_mean - crypto_lat, 0.0)
+            # for t in phase_order:
+            #     final_means[t] = raw_means[t]
+            final_means["protocol"] = protocol
+            final_means["crypto"] = crypto_lat
+            # if proto_tag not in phase_order and final_means.get(proto_tag, 0.0) > 0.0:
+            #     phase_order.append(proto_tag)
+            
+            bars[name] = final_means
+
+    import json
+    folder = "latency_comparisons"
+    mqtt_df = json.load(open(folder+"/mqtti_perf.json"))
+    bars["MQTT-I"] = {"protocol": mqtt_df["normal_rounds"]['communication']['mean_us'] / 1000.0, "crypto": (mqtt_df["normal_rounds"]['publisher_crypto']['mean_us'] / 1000.0)+(mqtt_df['normal_rounds']['subscriber_crypto']['mean_us'] / 1000.0)}
+    bars["MQTT-I (round end)"] = {"protocol": (mqtt_df["signature_rounds"]['communication']['mean_us'] / 1000.0), "crypto": (mqtt_df["signature_rounds"]['publisher_crypto']['mean_us'] / 1000.0)+(mqtt_df['signature_rounds']['subscriber_crypto']['mean_us'] / 1000.0)}
+
+    jedi_df = json.load(open(folder+"/jedi_perf.json"))
+    bars["JEDI"] = {"protocol": jedi_df["communication"]["mean_us"] / 1000.0, "crypto": jedi_df["crypto"]["mean_us"] / 1000.0}
+
+    jedi_cached_df = json.load(open(folder+"/jedi_cached_perf.json"))
+    bars["JEDI (optimal)"] = {"protocol": jedi_cached_df["communication"]["mean_us"] / 1000.0, "crypto": jedi_cached_df["crypto"]["mean_us"] / 1000.0}
+    
+
+    print(bars)
+
+    labels = [k for k in bars.keys()]
+
+    protocol_vals = [bars[k]["protocol"] for k in labels]
+    crypto_vals    = [bars[k]["crypto"]   for k in labels]
+
+    x = np.arange(len(labels))
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+
+    # Stacked bars
+    b1 = ax.bar(x, protocol_vals, 0.6, label="Protocol", color="lightblue")
+    b2 = ax.bar(x, crypto_vals, 0.6, bottom=protocol_vals, label="Crypto", color="coral")
+    totals = [p + c for p, c in zip(protocol_vals, crypto_vals)]
+    for i, (b1, b2, total) in enumerate(zip(b1, b2, totals)):
+        height = b1.get_height() + b2.get_height()
+        ax.text(b1.get_x() + b1.get_width()/2., height,
+                f'{total:.2f}ms',
+                ha='center', va='bottom', fontsize=9)
+
+    # Labels etc.
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, rotation=45, ha="right")
+    ax.set_ylabel("Latency (ms)")
+    ax.set_title("End-to-end Latency Comparison (10KB, 100 msg/s)")
+    ax.legend()
+    ax.grid(axis="y", alpha=0.3)
+
+    plt.tight_layout()
+    plt.show()
+
 
 def timeseries_plotting(
     grouped: dict,
