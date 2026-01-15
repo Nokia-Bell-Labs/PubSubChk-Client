@@ -643,8 +643,10 @@ func ackChkFunc(oboundP chan *PacketAndToken, persist Store, packet *packets.Pub
 			}
 			tracetest.Mark(time.Now().UnixNano(), PubAckSigGenStarted, client.options.ClientID, uint64(packet.MessageID))
 			pubAckPayload := append(packet.Payload, encodeUint16(packet.Clock)...)
+			// pubAckPayload = append(pubAckPayload, encodeUint16(packet.Clock)...)
 			// log.Println("PubAck payload:", pubAckPayload)
-			sig := new(Signature).Sign(client.options.SecretKey, pubAckPayload, []byte(DST)).Compress()
+			toVerify := pubAckPayload
+			sig := new(Signature).Sign(client.options.SecretKey, toVerify, []byte(DST)).Compress()
 			tracetest.Mark(time.Now().UnixNano(), PubAckSigGenDone, client.options.ClientID, uint64(packet.MessageID))
 			pa := packets.NewControlPacket(packets.Puback).(*packets.PubackPacket)
 			pa.MessageID = packet.MessageID

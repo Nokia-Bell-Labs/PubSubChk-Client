@@ -130,16 +130,16 @@ def testbench():
         # (1, 20),  # 1 pub, 20 subs
         # (5, 1),   # 5 pubs, 1 sub
         # (10, 1),  # 10 pubs, 1 sub
-        # (20, 1),  # 20 pubs, 1 sub
+        # (12, 1),  # 12 pubs, 1 sub
         (1, 1),   # 1 pub, 1 sub
     ]
     
-    message_counts = [10000]#, 10000, 100000, 1000000]
-    # message_counts = [1000]
-    chk_values = ["true"]#, "false"]
-    # chk_values = ["false"]
-    # rates = [10, 50, 100, 500, 1000, 5000, 10000]
-    rates=[2000]#, 2000, 3000]
+    # message_counts = [1000, 10000, 100000, 1000000]
+    message_counts = [1000]
+    chk_values = ["true", "false"]
+    # chk_values = ["true"]
+    # rates = [50, 100, 500, 1000, 1500]#, 5000, 10000]
+    rates=[100]#, 2000, 3000]
     ex_time = 60
     results = []
     n_runs = 1
@@ -147,7 +147,7 @@ def testbench():
     
     for _run in range(n_runs):
         print(f"\n########## TEST RUN {_run+1}/{n_runs} ##########")
-        experiment_name = "0212_throughput"+str(_run+1)
+        experiment_name = "1612_comparisons_async"+str(_run+1)
         base_dir = f"cmd/subchk/{experiment_name}"
 
         if not os.path.exists(base_dir):

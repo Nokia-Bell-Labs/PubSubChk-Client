@@ -223,11 +223,13 @@ func ValidatePublish(message *packets.PublishPacket, client *client) bool {
 	//tracetest.Mark(time.Now().UnixNano(), PublishRecvChkMetadataStarted, client.options.ClientID, uint64(message.MessageID))
 	tracetest.Mark(time.Now().UnixNano(), PublishSigValidationStarted, client.options.ClientID, uint64(message.MessageID))
 	data := append(append(message.Payload, message.PublicKey...), encodeUint16(message.Clock)...)
+	// toVerify := sha256.Sum256(data)
+	toVerify := data
 	if (message.Signature == nil) || (message.PublicKey == nil) || data == nil {
 		log.Println("WARNING: Missing signature or public key in the message!")
 		return false
 	}
-	if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, data, []byte(DST)) {
+	if new(Signature).VerifyCompressed(message.Signature, false, message.PublicKey, false, toVerify[:], []byte(DST)) {
 		tracetest.Mark(time.Now().UnixNano(), PublishSigValidationDone, client.options.ClientID, uint64(message.MessageID))
 		tracetest.Mark(time.Now().UnixNano(), PublishClockChkStarted, client.options.ClientID, uint64(message.MessageID))
 		if checkClocks(client.publishersMap, message.PublicKey, message.TopicName, message.Clock, client.options.AsyncClocks) {

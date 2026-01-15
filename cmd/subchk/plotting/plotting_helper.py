@@ -159,7 +159,6 @@ def filename_parser(fname: str, filename_prefix: str | list[str], param_names: l
             tail = tail[4:]
         else:
             chk = False
-
         parts = tail.split("_")
         if len(parts) < len(param_names):
             return None
@@ -196,7 +195,6 @@ def filename_parser(fname: str, filename_prefix: str | list[str], param_names: l
         parts = tail_no_chk.split("_")
         if len(parts) < len(param_names):
             return None
-
         # Parse params from the shared suffix (tail without prefix and chk_)
         result = {"filename": fname, "chk": chk}
         try:
@@ -347,7 +345,6 @@ def extract_operation_latencies(params: dict, config: dict, include_phases: bool
                     phases[tag] = ns.to_numpy().tolist()
                 else:
                     phases[tag] = [np.nan] * len(latencies_ms)
-    print(type(latencies_ms))
     result = {
         **params,
         "latencies_ms": latencies_ms,
@@ -625,7 +622,7 @@ def get_cpu_memory_overhead(
     measurement_overhead_mb: float = 110.0,
     target_msg_size: int = 1000,
     target_rate: int = 100,
-    pairs: list = (1, 5, 10, 20),
+    pairs: list = (1, 5, 10, 12),
 ):
     """
     Aggregate multiple benchmark runs and plot maximum CPU time and memory usage
@@ -903,12 +900,16 @@ def get_cpu_memory_overhead(
             # ---- Memory evolution plots ----
             mem_std = [_mean_cpu_mem_cpu_pct(data[False][n])[2] for n in ns]
             mem_chk = [_mean_cpu_mem_cpu_pct(data[True][n])[2] for n in ns]
-
+            cpu_std = [_mean_cpu_mem_cpu_pct(data[False][n])[1] for n in ns]
+            cpu_chk = [_mean_cpu_mem_cpu_pct(data[True][n])[1] for n in ns]
             plt.figure(figsize=(5,3))
             plt.plot(ns, mem_std, marker="o", label="Standard")
             plt.plot(ns, mem_chk, marker="o", label="CHK")
+            plt.show()
             plt.xlabel("Number of clients")
             plt.ylabel("Memory (MB)")
+            plt.plot(ns, cpu_std, marker="x", label="Standard CPU %")
+            plt.plot(ns, cpu_chk, marker="x", label="CHK CPU %")
             plt.title(title)
             plt.grid(alpha=0.3)
             plt.legend()
@@ -1143,138 +1144,131 @@ def timeseries(
 
 
 def plot_operation_summary(
-    dir_pattern: str,
+    records: list,
     config: dict,
-    group_by: str = "pre_count",
+    group_by: str = "n_topics",
     operation_name: str = "Operation",
-    kind: str = "bar",
-    n_samples: int = 10,
-    where: dict | None = None,
-    pair_by_msg_id: bool = False,
+    filter_percentile: int = 100,
+    ax = None,
+    extraline=None,
 ):
     """
-    Generic summary plot (bar or box) for any operation type.
+    Stacked area plot showing phase contributions to total latency.
     
     Args:
-        dir_pattern: Glob pattern for trace files
+        records: List of dicts from extract_operation_latencies (with phases)
         config: Operation configuration dict
-        group_by: Parameter to group by (e.g., "pre_count", "n_sub")
+        group_by: Parameter for x-axis (e.g., "n_topics", "pre_count", "msg_size")
         operation_name: Display name for the operation
-        kind: 'bar' or 'box'
-        n_samples: Number of last samples to analyze (for bar plots)
+        filter_percentile: Percentile cutoff for outliers (default 100 = no filtering)
     """
-    records = collect_operation_records(
-        dir_pattern, config,
-        include_phases=False,
-        where=where,
-        group_by_arg=pair_by_msg_id,
-    )
+    import matplotlib.pyplot as plt
+    import matplotlib.cm as cm
+    
     if not records:
         print(f"No {operation_name} records found.")
         return None
 
-    # Build rows
-    data_rows = []
+    # Sort records by group_by parameter
+    records = sorted(records, key=lambda r: r.get(group_by, 0))
+    
+    # Extract x values and compute mean latencies
+    x_vals = []
+    total_means = []
+    phase_data = {}  # {phase_tag: [mean1, mean2, ...]}
+    
+    phase_tags = [tag for _, _, tag in config.get("phase_defs", [])]
+    for tag in phase_tags:
+        phase_data[tag] = []
+    
     for rec in records:
-        lats = rec["latencies_ms"]
-        measured = lats[-n_samples:] if len(lats) >= n_samples else lats
-        for lat in measured:
-            data_rows.append({group_by: rec.get(group_by), "chk": rec.get("chk", False), "latency_ms": lat})
-
-    df = pd.DataFrame(data_rows).dropna(subset=[group_by])
-    if df.empty:
-        print("No data after filtering.")
-        return None
-
-    only_chk = df["chk"].all()
-
-    if kind == "box":
-        fig, ax = plt.subplots(figsize=(10, 6))
-        groups = []
-        labels = []
-        for group_val in sorted(df[group_by].unique()):
-            if not only_chk:
-                for chk in [False, True]:
-                    sub = df[(df[group_by] == group_val) & (df["chk"] == chk)]
-                    if not sub.empty:
-                        groups.append(sub["latency_ms"].values)
-                        labels.append(f"{group_val}-{'CHK' if chk else 'base'}")
+        x_val = rec.get(group_by)
+        if x_val is None:
+            continue
+            
+        # Total latency (filtered by percentile)
+        lats = np.asarray(rec.get("latencies_ms", []), float)
+        if lats.size == 0:
+            continue
+        cutoff = np.percentile(lats, filter_percentile)
+        lats_filtered = lats[lats <= cutoff]
+        total_mean = float(np.nanmean(lats_filtered))
+        
+        x_vals.append(x_val)
+        total_means.append(total_mean)
+        
+        # Phase means
+        phases = rec.get("phases", {})
+        for tag in phase_tags:
+            phase_vals = np.asarray(phases.get(tag, []), float)
+            if phase_vals.size > 0:
+                # Filter aligned with latencies if same size
+                if phase_vals.size == lats.size:
+                    phase_vals = phase_vals[lats <= cutoff]
+                phase_mean = float(np.nanmean(phase_vals))
+                print(tag, phase_mean)
             else:
-                sub = df[(df[group_by] == group_val)]
-                groups.append(sub["latency_ms"].values)
-                labels.append(f"{group_val}")
+                phase_mean = 0.0
+            phase_data[tag].append(phase_mean)
+    
+    if not x_vals:
+        print("No valid data to plot.")
+        return None
+    
+    # Generate consistent colors for phases
+    cmap = cm.get_cmap('tab10')
+    phase_colors = {tag: cmap(i % 10) for i, tag in enumerate(phase_tags)}
+    
+    # Create plot
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(6, 5))
+    
+    cumulative = sum(np.array(phase_data[tag]) for tag in phase_tags) 
+    if not np.allclose(cumulative, total_means):
+        print("CUmulative", cumulative, "total_means",total_means)
+        tofill = np.array(total_means)-cumulative
+        # cumulative = tofill
+        # ax.fill_between(x_vals, 0, tofill, alpha=0.2, color=phase_colors[phase_tags[0]])
+    # Stacked area plot
+   
+    cumulative = np.zeros(len(x_vals))
+    for i, tag in enumerate(phase_tags):
+        values = np.array(phase_data[tag])
+        if i==0:
+            values = values+tofill
+        ax.fill_between(x_vals, cumulative, cumulative + values, 
+                        label=tag, alpha=0.2, color=phase_colors[tag])
+        cumulative += values
+    
+        # ax.plot(x_vals, cumulative, marker='o', linestyle='')
+    
+    # Total latency line on top
+    ax.plot(x_vals, total_means, marker='o', linestyle='-', linewidth=2, 
+            markersize=6, color='darkblue', label='Total Latency', zorder=10)
+    
+    # Annotations for total latency values
+    h = max(total_means) * 0.07  # offset for text
+    for x, y in zip(x_vals, total_means):
+        ax.text(x, y+h, f'{y:.2f}', ha='center', va='center', fontsize=10)
+    
+        # Plot extra line if provided
+    if extraline is not None and 'x' in extraline and 'y' in extraline:
+        label = extraline.get('label', 'Reference')
+        ax.plot(extraline['x'], extraline['y'], marker='s', linestyle='--', 
+                linewidth=2, markersize=5, color='darkred', label=label, zorder=9)
+    if extraline is not None:
+        ax.set_ylim(0, max(total_means)*3.5)
 
-        ax.boxplot(groups, labels=labels, showfliers=True)
-        ax.set_ylabel(f"{operation_name} Latency (ms)")
-        ax.set_xlabel(f"Configuration ({group_by})")
-        ax.set_title(f"{operation_name} Latency Distribution")
-        ax.grid(axis='y', alpha=0.3)
-        plt.xticks(rotation=45, ha='right')
-        plt.tight_layout()
-        plt.savefig(f"{operation_name.lower()}_latency_boxplots.pdf", format="pdf", bbox_inches="tight")
-        plt.show()
-        return fig
-
-    # Bar chart
-    summary = df.groupby([group_by, "chk"])["latency_ms"].agg(['mean', 'std']).reset_index()
-    x_vals = sorted(summary[group_by].unique())
-    x_pos = np.arange(len(x_vals))
-
-    fig, ax = plt.subplots(figsize=(10, 6))
-    width = 0.35
-
-    series_count = 0
-    if not only_chk:
-        base_vals = [summary[(summary[group_by] == v) & (summary["chk"] == False)]['mean'].iloc[0]
-                     if not summary[(summary[group_by] == v) & (summary["chk"] == False)].empty else 0
-                     for v in x_vals]
-        base_errs = [summary[(summary[group_by] == v) & (summary["chk"] == False)]['std'].iloc[0]
-                     if not summary[(summary[group_by] == v) & (summary["chk"] == False)].empty else 0
-                     for v in x_vals]
-        ax.bar(x_pos - width/2, base_vals, width, yerr=base_errs, capsize=5, label="Standard MQTT", color="lightblue")
-        series_count += 1
-
-    chk_vals = [summary[(summary[group_by] == v) & (summary["chk"] == True)]['mean'].iloc[0]
-                if not summary[(summary[group_by] == v) & (summary["chk"] == True)].empty else 0
-                for v in x_vals]
-    chk_errs = [summary[(summary[group_by] == v) & (summary["chk"] == True)]['std'].iloc[0]
-                if not summary[(summary[group_by] == v) & (summary["chk"] == True)].empty else 0
-                for v in x_vals]
-    ax.bar(x_pos + (0 if only_chk else width/2), chk_vals, width, yerr=chk_errs, capsize=5,
-           label=None if only_chk else "MQTT-Chk", color="coral")
-    series_count += 1
-
-    # Diff annotations only when both are present
-    if not only_chk:
-        for i, v in enumerate(x_vals):
-            b_row = summary[(summary[group_by] == v) & (summary["chk"] == False)]
-            c_row = summary[(summary[group_by] == v) & (summary["chk"] == True)]
-            if b_row.empty or c_row.empty:
-                continue
-            b = b_row['mean'].iloc[0]; c = c_row['mean'].iloc[0]
-            sb = b_row['std'].iloc[0]; sc = c_row['std'].iloc[0]
-            if b > 0 and c > 0:
-                diff = c - b
-                pct = (diff / b) * 100 if b != 0 else np.nan
-                y_text = max(b + sb, c + sc) + max([b, c]) * 0.05
-                sign = '+' if diff >= 0 else ''
-                color = 'darkred' if diff > 0 else 'darkgreen'
-                ax.text(x_pos[i], y_text, f"{sign}{diff:.2f}ms\n({sign}{pct:.1f}%)",
-                        ha='center', va='bottom', fontsize=8, color=color)
-
-    ax.set_xticks(x_pos)
-    ax.set_xticklabels(x_vals)
-    ax.set_xlabel(group_by.replace("_", " ").title())
-    ax.set_ylabel(f"Mean {operation_name} Latency (ms)")
-    ax.set_title(f"{operation_name} Latency vs {group_by.replace('_', ' ').title()} (last {n_samples} ops)")
-    if not (only_chk and series_count == 1):
-        ax.legend()
+    else:
+        ax.set_ylim(0, max(total_means)*1.1)
+    # ax.set_xlabel(group_by.replace("_", " ").title())
+    ax.set_xlabel("Number of Subscribers")
+    ax.set_ylabel(f"{operation_name} Time (ms)")
+    ax.set_title(f"{operation_name} Time vs {group_by.replace('_', ' ').title()}")
+    ax.legend(loc='lower right', fontsize=9)
     ax.grid(axis='y', alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(f"{operation_name.lower()}_latency_barplot.pdf", format="pdf", bbox_inches="tight")
-    plt.show()
-    return fig
-
+    ax.set_xticks(x_vals)
+    return ax
 
 # Backward compatibility: keep old function names as wrappers
 def collect_subscribe_records(dir_pattern: str):
@@ -1294,12 +1288,19 @@ def new_timeseries(
         include_phases: bool=False,
         parameters: dict = {},
     ):
+    phase_colors = {}
+    if include_phases and config.get("phase_defs"):
+        import matplotlib.cm as cm
+        phase_tags = [tag for _, _, tag in config["phase_defs"]]
+        cmap = cm.get_cmap('tab10')  # or 'Set3', 'Paired', etc.
+        for i, tag in enumerate(phase_tags):
+            phase_colors[tag] = cmap(i % 10)
+
     if isinstance(records, dict):
         records = [records]
 
     fig, axes = plt.subplots(len(records), 1, figsize=(10, 4*len(records)), sharex=False)
     for singlerec in records:
-        print(singlerec)
         ax = axes if len(records) == 1 else axes[records.index(singlerec)]
         y = singlerec["latencies_ms"]
         n_samples = len(y)
@@ -1321,13 +1322,13 @@ def new_timeseries(
                     bbox=dict(boxstyle='round,pad=0.3', facecolor='white', edgecolor=color, alpha=0.8))
 
         # Optional phases
-        if include_phases and records.get("phases"):
-            for phase_tag, phase_times in records["phases"].items():
+        if include_phases and singlerec.get("phases"):
+            for phase_tag, phase_times in singlerec["phases"].items():
                 phase_y = np.asarray(phase_times, dtype=float)
                 if phase_y.size == 0:
                     continue
                 x_phase = np.arange(1, phase_y.size + 1)
-                phase_color = 'darkgreen' if is_chk else 'darkblue'
+                phase_color = phase_colors.get(phase_tag, 'gray')
                 phase_label = f"{phase_tag}"
                 ax.plot(x_phase, phase_y, marker='x', linestyle='--', alpha=0.5,
                         label=phase_label, markersize=2, color=phase_color)
@@ -1337,7 +1338,8 @@ def new_timeseries(
                     x_text_p = x_phase[-1] + max(1, int(0.02 * x_phase.size))
                     ax.text(x_text_p, phase_avg, f"{phase_avg:.2f}ms", color=phase_color, va='center', ha='left',
                             fontsize=9, bbox=dict(boxstyle='round,pad=0.3', facecolor='white', edgecolor=phase_color, alpha=0.8))
-        ax.set_title(f"Size: {singlerec['msg_size']}, Rate: {singlerec['msg_rate']}, CHK: {singlerec['chk']}")
+        # ax.set_title(f"Size: {singlerec['msg_size']}, Rate: {singlerec['msg_rate']}, CHK: {singlerec['chk']}")
+        ax.set_title(singlerec.keys())
         ax.legend(fontsize=9, loc='best')
         ax.set_ylabel(f"{operation_name} Latency (ms)")
         ax.grid(alpha=0.8)
@@ -1624,11 +1626,14 @@ def violin_with_phase_bars(
         ax_bar.legend(loc="center left", bbox_to_anchor=(1.0, 0.5))
 
     plt.tight_layout()
+    plt.savefig("violin_bars_plot.pdf", format="pdf", bbox_inches="tight")
     plt.show()
 
 from collections import defaultdict
 
 def comparisons_barplots(async_folder: str, sync_folder: str):
+    from matplotlib.patches import Patch
+
     ASYNC_CONFIG = create_operation_config(
         start_reason="PublishStarted", #add multiple start reasons
         end_reason="PubAckSent",
@@ -1653,9 +1658,9 @@ def comparisons_barplots(async_folder: str, sync_folder: str):
             ]
     )
     file_parameters = ["n_pub", "n_sub", "msg_size", "msg_rate"]
-    filters = {"n_pub": 1, "n_sub": 1, "msg_size": 1000, "msg_rate": 50, "chk": True}
+    filters = {"n_pub": 1, "n_sub": 1, "msg_size": 1000, "msg_rate": 100, "chk": True}
     bars = {}
-    for (name, CONFIG), folder in zip({"PubSubChk-Optimal": ASYNC_CONFIG, "PubSubChk-Full": SYNC_CONFIG}.items(), [async_folder, sync_folder]):
+    for (name, CONFIG), folder in zip({"PubSubChk": ASYNC_CONFIG, "PubSubChk \n(Synchronous)": SYNC_CONFIG}.items(), [async_folder, sync_folder]):
         file_list = glob.glob(folder)
         properties = []
         for f in file_list:
@@ -1728,49 +1733,58 @@ def comparisons_barplots(async_folder: str, sync_folder: str):
 
             final_means = {}
 
-            # if sum_all <= 0:
-            #     # degenerate case: nothing measured
-            #     for t in phase_order:
-            #         final_means[t] = 0.0
-
-            print(crypto_lat, total_mean)
             protocol = max(total_mean - crypto_lat, 0.0)
-            # for t in phase_order:
-            #     final_means[t] = raw_means[t]
             final_means["protocol"] = protocol
             final_means["crypto"] = crypto_lat
-            # if proto_tag not in phase_order and final_means.get(proto_tag, 0.0) > 0.0:
-            #     phase_order.append(proto_tag)
+            final_means["crypto_steps"] = raw_means
             
             bars[name] = final_means
 
     import json
     folder = "latency_comparisons"
-    mqtt_df = json.load(open(folder+"/mqtti_perf.json"))
+    mqtt_df = json.load(open(folder+"/1000.json"))
     bars["MQTT-I"] = {"protocol": mqtt_df["normal_rounds"]['communication']['mean_us'] / 1000.0, "crypto": (mqtt_df["normal_rounds"]['publisher_crypto']['mean_us'] / 1000.0)+(mqtt_df['normal_rounds']['subscriber_crypto']['mean_us'] / 1000.0)}
-    bars["MQTT-I (round end)"] = {"protocol": (mqtt_df["signature_rounds"]['communication']['mean_us'] / 1000.0), "crypto": (mqtt_df["signature_rounds"]['publisher_crypto']['mean_us'] / 1000.0)+(mqtt_df['signature_rounds']['subscriber_crypto']['mean_us'] / 1000.0)}
+    # bars["MQTT-I (round end)"] = {"protocol": (mqtt_df["signature_rounds"]['communication']['mean_us'] / 1000.0), "crypto": (mqtt_df["signature_rounds"]['publisher_crypto']['mean_us'] / 1000.0)+(mqtt_df['signature_rounds']['subscriber_crypto']['mean_us'] / 1000.0)}
 
-    jedi_df = json.load(open(folder+"/jedi_perf.json"))
-    bars["JEDI"] = {"protocol": jedi_df["communication"]["mean_us"] / 1000.0, "crypto": jedi_df["crypto"]["mean_us"] / 1000.0}
+    # jedi_df = json.load(open(folder+"/jedi_perf.json"))
+    # bars["JEDI"] = {"protocol": jedi_df["communication"]["mean_us"] / 1000.0, "crypto": jedi_df["crypto"]["mean_us"] / 1000.0}
 
     jedi_cached_df = json.load(open(folder+"/jedi_cached_perf.json"))
-    bars["JEDI (optimal)"] = {"protocol": jedi_cached_df["communication"]["mean_us"] / 1000.0, "crypto": jedi_cached_df["crypto"]["mean_us"] / 1000.0}
+    bars["JEDI"] = {"protocol": jedi_cached_df["communication"]["mean_us"] / 1000.0, "crypto": jedi_cached_df["crypto"]["mean_us"] / 1000.0}
     
 
-    print(bars)
 
     labels = [k for k in bars.keys()]
 
     protocol_vals = [bars[k]["protocol"] for k in labels]
     crypto_vals    = [bars[k]["crypto"]   for k in labels]
+    crypto_steps_vals = {}
+    for k in labels:
+        if "crypto_steps" in bars[k]:
+            crypto_steps_vals[k] = bars[k]["crypto_steps"]
+    x = [i*0.4  for i in range(len(labels))]
 
-    x = np.arange(len(labels))
+    fig, ax = plt.subplots(figsize=(6, 5))
+    # Base colors
+    protocol_color = "lightblue"
+    crypto_color   = "coral"   # warm orange for total crypto
 
-    fig, ax = plt.subplots(figsize=(10, 6))
+    # Sub-phase colors (same for both async/sync, consistent crypto theme)
+    subphase_names = list(crypto_steps_vals["PubSubChk \n(Synchronous)"].keys())
+    crypto_cmap = plt.get_cmap("Oranges")
+    if len(subphase_names) > 1:
+        subphase_colors = {
+            name: crypto_cmap(0.4 + 0.5 * i / (len(subphase_names) - 1))
+            for i, name in enumerate(subphase_names)
+        }
+    else:
+        subphase_colors = {subphase_names[0]: crypto_cmap(0.6)}
 
     # Stacked bars
-    b1 = ax.bar(x, protocol_vals, 0.6, label="Protocol", color="lightblue")
-    b2 = ax.bar(x, crypto_vals, 0.6, bottom=protocol_vals, label="Crypto", color="coral")
+    print(protocol_vals, crypto_vals)
+    b1 = ax.bar(x, protocol_vals, 0.3, label="Protocol", color=protocol_color)
+    b2 = ax.bar(x, crypto_vals, 0.3, bottom=protocol_vals, label="Crypto (total)", color=crypto_color)
+    
     totals = [p + c for p, c in zip(protocol_vals, crypto_vals)]
     for i, (b1, b2, total) in enumerate(zip(b1, b2, totals)):
         height = b1.get_height() + b2.get_height()
@@ -1779,14 +1793,67 @@ def comparisons_barplots(async_folder: str, sync_folder: str):
                 ha='center', va='bottom', fontsize=9)
 
     # Labels etc.
+    h = protocol_vals[0]
+    for title, phase in crypto_steps_vals["PubSubChk"].items():
+        ax.bar(0, phase, 0.3, bottom=h,
+                linewidth=1.0,
+                color=subphase_colors[title])
+        h += phase
+    print("")
+    h = protocol_vals[1]
+    print(crypto_steps_vals["PubSubChk \n(Synchronous)"])
+    for title, phase in crypto_steps_vals["PubSubChk \n(Synchronous)"].items():
+        ax.bar(0.4, phase, 0.3, bottom=h,
+                linewidth=1.0,
+                color=subphase_colors[title])
+        h += phase
+
+        
+
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=45, ha="right")
+    ax.set_xticklabels(labels, rotation=0, ha="center")
     ax.set_ylabel("Latency (ms)")
-    ax.set_title("End-to-end Latency Comparison (10KB, 100 msg/s)")
-    ax.legend()
+    ax.set_title("End-to-end Latency Comparison (1KB, 100 msg/s)")
+    handles = [
+        Patch(facecolor=protocol_color, label="Protocol"),
+        Patch(facecolor=crypto_color,   label="Crypto (total)")
+    ]
+    labels = ["Protocol", "Crypto (total)"]
+    for name in subphase_names:
+        handles.append(Patch(facecolor=subphase_colors[name], label="  " + name))
+        labels.append("  " + name)  # two spaces for indentation
+    handles.insert(2, Patch(facecolor='none', edgecolor='none', label=""))
+    labels.insert(2, "  -- Sub-phases --")
+
+
+    leg = ax.legend(
+        handles=handles,
+        labels=labels,
+        title="Latency Decomposition",
+        loc="upper left",
+        bbox_to_anchor=(0.01, 1.0),
+        frameon=False,
+    )
+
+
+    # Second legend: our crypto breakdown (phases)
+    # sub_handles = [
+    #     Patch(facecolor=subphase_colors[name], label=name)
+    #     for name in subphase_names
+    # ]
+
+    # leg2 = ax.legend(
+    #     handles=sub_handles,
+    #     title="Our crypto breakdown",
+    #     loc="upper left",
+    #     bbox_to_anchor=(1.02, 0.4),
+    #     frameon=False,
+    # )
+    # ax.add_artist(leg1)
     ax.grid(axis="y", alpha=0.3)
 
-    plt.tight_layout()
+    # plt.tight_layout()
+    plt.savefig("latency_comparisons_barplot.pdf", format="pdf", bbox_inches="tight")
     plt.show()
 
 
@@ -1938,4 +2005,5 @@ def plot_max_throughput_vs_msg_size(
     plt.grid(True, linestyle="--", alpha=0.3)
     plt.legend()
     plt.tight_layout()
+    plt.savefig("max_throughput_vs_msg_size.pdf", format="pdf", bbox_inches="tight")
     plt.show()

@@ -25,7 +25,6 @@ package mqtt
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log"
@@ -984,15 +983,18 @@ func (c *client) Publish(topic string, qos byte, retained bool, payload interfac
 		// log.Println("New clock value for topic", topic, "is", newClock)
 		pub.Clock = uint16(newClock)
 
-		clockBuf := [2]byte{}
-		binary.LittleEndian.PutUint16(clockBuf[:], pub.Clock)
-
-		data := make([]byte, 0, len(pub.Payload)+len(pub.PublicKey)+len(clockBuf))
+		// clockBuf := [2]byte{}
+		// binary.LittleEndian.PutUint16(clockBuf[:], pub.Clock)
+		data := make([]byte, 0, len(pub.Payload)+len(pub.PublicKey)+2)
+		//hash data with sha256
 		data = append(data, pub.Payload...)
 		data = append(data, pub.PublicKey...)
-		data = append(data, clockBuf[:]...)
+		data = append(data, encodeUint16(pub.Clock)...)
+		// toSign := sha256.Sum256(data)
+		toSign := data
+
 		// data := append(append(pub.Payload, pub.PublicKey...), encodeUint16(pub.Clock)...)
-		pub.Signature = new(Signature).Sign(c.options.SecretKey, data, []byte(DST)).Compress()
+		pub.Signature = new(Signature).Sign(c.options.SecretKey, toSign[:], []byte(DST)).Compress()
 		// if !(new(SignatureMinSig).VerifyCompressed(pub.Signature, true, pub.PublicKey, true, data, []byte(DST))) {
 		// 	log.Println("ERROR: Signature generation failed")
 		// 	token.setError(fmt.Errorf("error signing the message"))
