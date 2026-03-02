@@ -126,7 +126,15 @@ type Client interface {
 	OptionsReader() ClientOptionsReader
 }
 
-const TTPAddress = "http://localhost:8443"
+// TTP (Trusted Third Party) Configuration
+// Modify these constants to point to your TTP server
+const (
+	TTPHost    = "localhost" // TTP server hostname or IP address
+	TTPPort    = "8443"      // TTP server port
+	TTPScheme  = "http"      // Protocol scheme (http or https)
+	TTPAddress = TTPScheme + "://" + TTPHost + ":" + TTPPort
+)
+
 const (
 	ConnectStarted                      uint32 = 1  //ok
 	ConnackRcvd                         uint32 = 3  //not used
