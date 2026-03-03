@@ -9,7 +9,7 @@ import threading
 import yaml
 import shlex
 
-def spawn_process(cmd, host=None, remote_work_dir=None, stdout=None, stderr=None):
+def spawn_process(cmd, host=None, remote_work_dir=None, stdout=None, stderr=None, ssh_options=None):
     """
     Spawn a process locally or remotely via SSH.
     
@@ -45,7 +45,13 @@ def spawn_process(cmd, host=None, remote_work_dir=None, stdout=None, stderr=None
         elif remote_stderr:
             ssh_redirect = f" 2> {shlex.quote(remote_stderr)}"
         
-        ssh_cmd = f"ssh {host} 'cd {remote_work_dir} && {cmd_str}{ssh_redirect}'"
+        # Build SSH options string
+        ssh_opts = ""
+        if ssh_options:
+            ssh_opts = " " + " ".join(ssh_options)
+        
+        # Change directory to remote_work_dir before executing the command
+        ssh_cmd = f"ssh{ssh_opts} {host} 'cd {shlex.quote(remote_work_dir)} && {cmd_str}{ssh_redirect}'"
         
         proc = subprocess.Popen(
             ssh_cmd,
@@ -66,7 +72,7 @@ def spawn_process(cmd, host=None, remote_work_dir=None, stdout=None, stderr=None
         return proc, None, None, None
 
 
-def copy_remote_files(host, remote_paths, local_dir):
+def copy_remote_files(host, remote_paths, local_dir, ssh_options=None):
     """
     Copy files from remote host to local directory using SCP.
     remote_paths: list of remote file paths
@@ -84,7 +90,10 @@ def copy_remote_files(host, remote_paths, local_dir):
             local_path = os.path.join(local_dir, local_filename)
             
             # Use scp to copy the file
-            scp_cmd = ["scp", f"{host}:{remote_path}", local_path]
+            scp_cmd = ["scp"]
+            if ssh_options:
+                scp_cmd.extend(ssh_options)
+            scp_cmd.extend([f"{host}:{remote_path}", local_path])
             result = subprocess.run(scp_cmd, capture_output=True, timeout=30)
             
             if result.returncode == 0:
@@ -95,7 +104,7 @@ def copy_remote_files(host, remote_paths, local_dir):
             print(f"  ✗ Error copying {remote_path} from {host}: {e}")
 
 
-def copy_remote_directory(host, remote_dir, local_dir):
+def copy_remote_directory(host, remote_dir, local_dir, ssh_options=None):
     """
     Recursively copy entire directory from remote host using SCP.
     """
@@ -103,7 +112,10 @@ def copy_remote_directory(host, remote_dir, local_dir):
     
     try:
         # Use scp -r to recursively copy
-        scp_cmd = ["scp", "-r", f"{host}:{remote_dir}/", local_dir]
+        scp_cmd = ["scp", "-r"]
+        if ssh_options:
+            scp_cmd.extend(ssh_options)
+        scp_cmd.extend([f"{host}:{remote_dir}/", local_dir])
         result = subprocess.run(scp_cmd, capture_output=True, timeout=60)
         
         if result.returncode == 0:
@@ -112,6 +124,87 @@ def copy_remote_directory(host, remote_dir, local_dir):
             print(f"  ✗ Failed to copy directory {remote_dir} from {host}: {result.stderr.decode()}")
     except Exception as e:
         print(f"  ✗ Error copying directory {remote_dir} from {host}: {e}")
+
+
+def set_network_latency(hosts, latency_ms, ssh_options=None):
+    """
+    Set network latency using tc on remote hosts.
+    latency_ms: one-way latency in milliseconds (will be applied to egress)
+    """
+    if not hosts or latency_ms <= 0:
+        return
+    
+    # tc netem uses half the RTT plus some jitter (1ms) with normal distribution
+    half_latency = latency_ms / 2
+    tc_cmd = f"sudo tc qdisc replace dev ens5 root netem delay {half_latency:.3f}ms 1ms distribution normal"
+    
+    print(f"\n→ Setting network latency: {latency_ms}ms RTT ({half_latency:.3f}ms one-way + 1ms jitter)")
+    
+    for host in hosts:
+        if host == 'localhost':
+            # Run locally
+            try:
+                result = subprocess.run(tc_cmd, shell=True, capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    print(f"  ✓ Set latency on {host}")
+                else:
+                    print(f"  ✗ Failed to set latency on {host}: {result.stderr.decode()}")
+            except Exception as e:
+                print(f"  ✗ Error setting latency on {host}: {e}")
+        else:
+            # Run remotely via SSH
+            ssh_opts = ""
+            if ssh_options:
+                ssh_opts = " " + " ".join(ssh_options)
+            
+            ssh_cmd = f"ssh{ssh_opts} {host} '{tc_cmd}'"
+            try:
+                result = subprocess.run(ssh_cmd, shell=True, capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    print(f"  ✓ Set latency on {host}")
+                else:
+                    print(f"  ✗ Failed to set latency on {host}: {result.stderr.decode()}")
+            except Exception as e:
+                print(f"  ✗ Error setting latency on {host}: {e}")
+
+
+def reset_network_latency(hosts, ssh_options=None):
+    """
+    Reset network latency (remove tc qdisc) on remote hosts.
+    """
+    if not hosts:
+        return
+    
+    tc_cmd = "sudo tc qdisc del dev ens5 root 2>/dev/null || true"
+    
+    print(f"\n→ Resetting network latency")
+    
+    for host in hosts:
+        if host == 'localhost':
+            # Run locally
+            try:
+                result = subprocess.run(tc_cmd, shell=True, capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    print(f"  ✓ Reset latency on {host}")
+                else:
+                    print(f"  ✗ Failed to reset latency on {host}: {result.stderr.decode()}")
+            except Exception as e:
+                print(f"  ✗ Error resetting latency on {host}: {e}")
+        else:
+            # Run remotely via SSH
+            ssh_opts = ""
+            if ssh_options:
+                ssh_opts = " " + " ".join(ssh_options)
+            
+            ssh_cmd = f"ssh{ssh_opts} {host} '{tc_cmd}'"
+            try:
+                result = subprocess.run(ssh_cmd, shell=True, capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    print(f"  ✓ Reset latency on {host}")
+                else:
+                    print(f"  ✗ Failed to reset latency on {host}: {result.stderr.decode()}")
+            except Exception as e:
+                print(f"  ✗ Error resetting latency on {host}: {e}")
 
 
 def is_saturated(trace_file, expected_rate, tolerance=0.8):
@@ -236,11 +329,25 @@ def testbench(cfg):
     mode = cfg.get('mode', 'local')  # 'local' or 'distributed'
     
     # Get host configuration for distributed mode
-    broker_host = cfg.get('broker_host', 'localhost')
+    broker_host = cfg.get('broker_host', 'localhost')  # Where to run the broker
+    broker_address = cfg.get('broker_address', 'localhost')  # Address clients use to connect
     publisher_hosts = cfg.get('publisher_hosts', [])
     subscriber_hosts = cfg.get('subscriber_hosts', [])
     remote_work_dir = cfg.get('client_remote_work_dir', '/tmp/pubsubchk')
     remote_binary_path = cfg.get('remote_binary_path', './main')
+    
+    # Get network latency simulation parameter (RTT in ms)
+    latency_ms = cfg.get('latency_ms', 0)
+    
+    # Get SSH options for distributed mode
+    ssh_key_path = cfg.get('ssh_key_path', '~/.ssh/controller')
+    ssh_options = None
+    if mode == 'distributed':
+        ssh_options = [
+            '-o', 'StrictHostKeyChecking=accept-new',
+            '-o', 'BatchMode=yes',
+            '-i', os.path.expanduser(ssh_key_path)
+        ]
     
     # Define asymmetric pub/sub combinations
     pub_sub_configs = [tuple(x) for x in cfg['pub_sub_configs']]
@@ -256,310 +363,326 @@ def testbench(cfg):
 
     print(f"Running in {mode.upper()} mode")
     
-    for _run in range(n_runs):
-        print(f"\n########## TEST RUN {_run+1}/{n_runs} ##########")
-        experiment_name = cfg_name + str(_run+1)
-        base_dir = f"cmd/subchk/{experiment_name}"
+    # Set network latency on all hosts (broker + clients) if configured
+    all_hosts = [broker_host] + list(set(publisher_hosts + subscriber_hosts))
+    if mode == 'distributed' and latency_ms > 0:
+        set_network_latency(all_hosts, latency_ms, ssh_options)
+    
+    try:
+        for _run in range(n_runs):
+            print(f"\n########## TEST RUN {_run+1}/{n_runs} ##########")
+            experiment_name = cfg_name + str(_run+1)
+            base_dir = f"cmd/subchk/{experiment_name}"
 
-        if not os.path.exists(base_dir):
-            os.makedirs(base_dir)
-            
-        for (n_pubs, n_subs), message_count, chk in itertools.product(pub_sub_configs, message_counts, chk_values):
-            print(f"\n{'='*60}")
-            print(f"Testing: n_pubs={n_pubs}, n_subs={n_subs}, message_count={message_count}, chk={chk}")
-            print(f"{'='*60}")
-            
-            for rate in rates:
-                print(f"\n→ Testing rate: {rate} msg/s")
+            if not os.path.exists(base_dir):
+                os.makedirs(base_dir)
                 
-                # Track remote files to copy back
-                remote_files_to_copy = []  # (host, [remote_paths], local_dir)
+            for (n_pubs, n_subs), message_count, chk in itertools.product(pub_sub_configs, message_counts, chk_values):
+                print(f"\n{'='*60}")
+                print(f"Testing: n_pubs={n_pubs}, n_subs={n_subs}, message_count={message_count}, chk={chk}")
+                print(f"{'='*60}")
                 
-                # Start broker
-                try:
-                    cmd = ["../PubSubChk-Server/main", 
-                        "-out", f"cmd/subchk/{experiment_name}/broker", 
-                        "-chk="+chk,
-                        f"-async={async_flag}",
-                        "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}",
-                        "-memfilename", f"_mem_{n_pubs}_{n_subs}_{message_count}_{rate}"]
+                for rate in rates:
+                    print(f"\n→ Testing rate: {rate} msg/s")
                     
-                    broker_stdout = open(f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    broker_stderr = open(f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                    # Track remote files to copy back
+                    remote_files_to_copy = []  # (host, [remote_paths], local_dir)
                     
-                    print(f"Starting broker: {' '.join(cmd)}")
-                    
-                    if mode == 'distributed' and broker_host != 'localhost':
-                        broker_proc, b_host, b_stdout, b_stderr = spawn_process(
-                            cmd, broker_host, remote_work_dir, broker_stdout, broker_stderr
-                        )
-                        if b_stdout or b_stderr:
-                            remote_files_to_copy.append((broker_host, [b_stdout, b_stderr], base_dir))
-                        # Also copy broker output directory
-                        remote_broker_out = f"{remote_work_dir}/cmd/subchk/{experiment_name}/broker"
-                        remote_files_to_copy.append((broker_host, [remote_broker_out], base_dir))
-                    else:
-                        broker_proc, _, _, _ = spawn_process(
-                            cmd, None, None, broker_stdout, broker_stderr
-                        )
-                        
-                except Exception as e:
-                    print(f"Broker failed to start: {e}")
-                    continue
-                
-                # Wait for broker startup
-                if mode == 'local' or broker_host == 'localhost':
-                    broker_log_path = f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log"
-                    start = time.time()
-                    timeout = 10
-
-                    while time.time() - start < timeout:
-                        try:
-                            with open(broker_log_path, "r") as f:
-                                contents = f.read()
-                                if "started" in contents or "ready" in contents:
-                                    print("→ Broker started")
-                                    break
-                        except FileNotFoundError:
-                            pass
-                        if broker_proc.poll() is not None:
-                            print("Broker exited early")
-                            break
-                        time.sleep(0.5)
-                    else:
-                        print("Broker did not signal readiness")
-                else:
-                    # Remote broker - just wait a bit
-                    time.sleep(2)
-                    print("→ Broker started (remote)")
-
-                # Track all processes for CPU monitoring
-                all_procs = [(broker_proc, "broker", broker_host if mode == 'distributed' else None)]
-                
-                # Track log files to close later (only local files)
-                log_files = [] if mode == 'distributed' and broker_host != 'localhost' else [broker_stdout, broker_stderr]
-                
-                # ---------- Start individual subscribers ----------
-                sub_procs = []
-                for sub_id in range(1, n_subs + 1):
-                    sub_out = f"{experiment_name}/sub{sub_id}"
-                    
-                    # Determine host for this subscriber
-                    if mode == 'distributed' and subscriber_hosts:
-                        sub_host = subscriber_hosts[(sub_id - 1) % len(subscriber_hosts)]
-                    else:
-                        sub_host = None
-                    
-                    # Open log files for this subscriber
-                    sub_stdout = open(f"{base_dir}/sub{sub_id}{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    sub_stderr = open(f"{base_dir}/sub{sub_id}{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    
-                    sub_cmd = [
-                        "./main" if not sub_host else remote_binary_path,
-                        "-qos", "1",
-                        "-action", "sub",
-                        "-publishers", str(n_pubs),
-                        "-subscribers", str(n_subs),  # Each process has 1 subscriber
-                        "-message=" + str(message_count),
-                        "-rate", str(rate),
-                        "-iterations", "1",
-                        "-chk=" + chk,
-                        "-time", str(ex_time),
-                        "-out", sub_out,
-                        "-nodeid", f"{sub_id}",
-                        f"-async={async_flag}",
-                    ]
-                    print(f"Starting subscriber {sub_id}/{n_subs} on {sub_host or 'local'}: {' '.join(sub_cmd)}")
-                    
+                    # Start broker
                     try:
-                        sub_proc, s_host, s_stdout, s_stderr = spawn_process(
-                            sub_cmd, sub_host, remote_work_dir, sub_stdout, sub_stderr
-                        )
-                        sub_procs.append((sub_proc, sub_id, s_host))
-                        all_procs.append((sub_proc, f"subscriber{sub_id}", s_host))
+                        cmd = ["../PubSubChk-Server/main", 
+                            "-out", f"cmd/subchk/{experiment_name}/broker", 
+                            "-chk="+chk,
+                            f"-async={async_flag}",
+                            "-filename", f"_{n_pubs}_{n_subs}_{message_count}_{rate}",
+                            "-memfilename", f"_mem_{n_pubs}_{n_subs}_{message_count}_{rate}"]
                         
-                        # Track remote files
-                        if s_host:
-                            remote_sub_out = f"{remote_work_dir}/{sub_out}"
-                            remote_files_to_copy.append((s_host, [s_stdout, s_stderr, remote_sub_out], base_dir))
+                        broker_stdout = open(f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                        broker_stderr = open(f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                        
+                        print(f"Starting broker: {' '.join(cmd)}")
+                        
+                        if mode == 'distributed' and broker_host != 'localhost':
+                            broker_proc, b_host, b_stdout, b_stderr = spawn_process(
+                                cmd, broker_host, remote_work_dir, broker_stdout, broker_stderr, ssh_options
+                            )
+                            if b_stdout or b_stderr:
+                                remote_files_to_copy.append((broker_host, [b_stdout, b_stderr], base_dir))
+                            # Also copy broker output directory
+                            remote_broker_out = f"{remote_work_dir}/cmd/subchk/{experiment_name}/broker"
+                            remote_files_to_copy.append((broker_host, [remote_broker_out], base_dir))
                         else:
-                            log_files.extend([sub_stdout, sub_stderr])
+                            broker_proc, _, _, _ = spawn_process(
+                                cmd, None, None, broker_stdout, broker_stderr
+                            )
                             
                     except Exception as e:
-                        print(f"  Subscriber {sub_id} failed to start: {e}")
-                        # Clean up all and skip
-                        for sp, _, _ in sub_procs:
-                            sp.terminate()
-                            sp.wait(timeout=2)
-                        broker_proc.terminate()
-                        broker_proc.wait(timeout=5)
-                        # Close all log files
-                        for lf in log_files:
-                            if lf and not lf.closed:
-                                lf.close()
+                        print(f"Broker failed to start: {e}")
                         continue
-
-                # Give subscribers a moment to connect
-                time.sleep(1.0)
-
-                # ---------- Start individual publishers ----------
-                pub_procs = []
-                for pub_id in range(1, n_pubs + 1):
-                    pub_out = f"{experiment_name}/pub{pub_id}"
                     
-                    # Determine host for this publisher
-                    if mode == 'distributed' and publisher_hosts:
-                        pub_host = publisher_hosts[(pub_id - 1) % len(publisher_hosts)]
-                    else:
-                        pub_host = None
-                    
-                    # Open log files for this publisher
-                    pub_stdout = open(f"{base_dir}/pub{pub_id}{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    pub_stderr = open(f"{base_dir}/pub{pub_id}{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
-                    
-                    pub_cmd = [
-                        "./main" if not pub_host else remote_binary_path,
-                        "-qos", "1",
-                        "-action", "pub",
-                        "-publishers", str(n_pubs),  # Each process has 1 publisher
-                        "-subscribers", str(n_subs),
-                        "-message=" + str(message_count),
-                        "-rate", str(rate),
-                        "-iterations", "1",
-                        "-chk=" + chk,
-                        "-time", str(ex_time),
-                        "-out", pub_out,
-                        "-nodeid", f"{pub_id}",
-                        f"-async={async_flag}",
-                    ]
-                    print(f"Starting publisher {pub_id}/{n_pubs} on {pub_host or 'local'}: {' '.join(pub_cmd)}")
-                    
-                    try:
-                        pub_proc, p_host, p_stdout, p_stderr = spawn_process(
-                            pub_cmd, pub_host, remote_work_dir, pub_stdout, pub_stderr
-                        )
-                        pub_procs.append((pub_proc, pub_id, p_host))
-                        all_procs.append((pub_proc, f"publisher{pub_id}", p_host))
-                        
-                        # Track remote files
-                        if p_host:
-                            remote_pub_out = f"{remote_work_dir}/{pub_out}"
-                            remote_files_to_copy.append((p_host, [p_stdout, p_stderr, remote_pub_out], base_dir))
-                        else:
-                            log_files.extend([pub_stdout, pub_stderr])
-                            
-                    except Exception as e:
-                        print(f"  Publisher {pub_id} failed to start: {e}")
-                        # Clean up and skip
-                        for pp, _, _ in pub_procs:
-                            pp.terminate()
-                            pp.wait(timeout=2)
-                        for sp, _, _ in sub_procs:
-                            sp.terminate()
-                            sp.wait(timeout=2)
-                        broker_proc.terminate()
-                        broker_proc.wait(timeout=5)
-                        for lf in log_files:
-                            if lf and not lf.closed:
-                                lf.close()
-                        continue
-
-                # ---------- Start CPU time-series monitor in background ----------
-                cpu_csv = os.path.join(
-                    base_dir,
-                    f"cpu{'_chk' if str(chk).lower() == 'true' else ''}_{n_pubs}_{n_subs}_{message_count}_{rate}_1.csv",
-                )
-                monitor_thread = threading.Thread(
-                    target=monitor_cpu_timeseries,
-                    args=(
-                        all_procs,
-                        cpu_csv,
-                        0.1,  # sampling interval (seconds)
-                    ),
-                    daemon=True,
-                )
-                monitor_thread.start()
-                print(f"CPU time-series will be logged to: {cpu_csv}")
-
-                # Wait for all publishers to finish
-                for pub_proc, pub_id, pub_host in pub_procs:
-                    pub_proc.wait()
-                    print(f"Publisher {pub_id} on {pub_host or 'local'} finished with return code: {pub_proc.returncode}")
-                    results.append((
-                        f"pub{pub_id}",
-                        None,  # stdout goes to file
-                        None,  # stderr goes to file
-                        pub_proc.returncode
-                    ))
-
-                # Wait for all subscribers to finish
-                for sub_proc, sub_id, sub_host in sub_procs:
-                    try:
-                        sub_proc.wait(timeout=5)
-                        print(f"Subscriber {sub_id} on {sub_host or 'local'} finished with return code: {sub_proc.returncode}")
-                    except subprocess.TimeoutExpired:
-                        print(f"Subscriber {sub_id} timed out, terminating...")
-                        sub_proc.terminate()
-                        sub_proc.wait()
-
-                # Stop broker
-                print("Stopping broker...")
-                try:
+                    # Wait for broker startup
                     if mode == 'local' or broker_host == 'localhost':
-                        if os.name == "nt":
-                            broker_proc.send_signal(signal.CTRL_BREAK_EVENT)
+                        broker_log_path = f"{base_dir}/broker{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log"
+                        start = time.time()
+                        timeout = 10
+
+                        while time.time() - start < timeout:
+                            try:
+                                with open(broker_log_path, "r") as f:
+                                    contents = f.read()
+                                    if "started" in contents or "ready" in contents:
+                                        print("→ Broker started")
+                                        break
+                            except FileNotFoundError:
+                                pass
+                            if broker_proc.poll() is not None:
+                                print("Broker exited early")
+                                break
+                            time.sleep(0.5)
                         else:
-                            broker_proc.send_signal(signal.SIGINT)
+                            print("Broker did not signal readiness")
                     else:
-                        # Remote broker - send signal via SSH
-                        broker_proc.terminate()
-                except (ValueError, OSError) as e:
-                    print(f"Signal failed: {e}, using terminate")
-                    broker_proc.terminate()
+                        # Remote broker - just wait a bit
+                        time.sleep(2)
+                        print("→ Broker started (remote)")
 
-                # Wait for clean shutdown
-                try:
-                    broker_proc.wait(timeout=5)
-                    print("Broker stopped cleanly")
-                except subprocess.TimeoutExpired:
-                    print("Force killing broker")
-                    broker_proc.kill()
-                    broker_proc.wait()
-                    print("Broker killed")
-
-                # Wait for CPU monitor to finish
-                monitor_thread.join(timeout=2)
-                print("CPU monitoring finished")
-                if monitor_thread.is_alive():
-                    print("\n CPU monitor did not finish")
-
-                # Close all local log files
-                for lf in log_files:
-                    if lf and not lf.closed:
-                        lf.close()
-
-                # ---------- Copy remote files back ----------
-                if mode == 'distributed' and remote_files_to_copy:
-                    print("\nCopying remote files back to broker...")
-                    # Group by host for efficiency
-                    host_files = {}
-                    for host, paths, local_dir in remote_files_to_copy:
-                        if host not in host_files:
-                            host_files[host] = []
-                        host_files[host].append((paths, local_dir))
+                    # Track all processes for CPU monitoring
+                    all_procs = [(broker_proc, "broker", broker_host if mode == 'distributed' else None)]
                     
-                    for host, items in host_files.items():
-                        print(f"  Copying from {host}...")
-                        for paths, local_dir in items:
-                            for path in paths:
-                                if path and '/' in path:
-                                    # Check if it's a directory (output directory)
-                                    if 'pub' in path or 'sub' in path or 'broker' in path:
-                                        copy_remote_directory(host, path, local_dir)
-                                    else:
-                                        copy_remote_files(host, [path], local_dir)
+                    # Track log files to close later (only local files)
+                    log_files = [] if mode == 'distributed' and broker_host != 'localhost' else [broker_stdout, broker_stderr]
+                    
+                    # ---------- Start individual subscribers ----------
+                    sub_procs = []
+                    for sub_id in range(1, n_subs + 1):
+                        sub_out = f"{experiment_name}/sub{sub_id}"
+                        
+                        # Determine host for this subscriber
+                        if mode == 'distributed' and subscriber_hosts:
+                            sub_host = subscriber_hosts[(sub_id - 1) % len(subscriber_hosts)]
+                        else:
+                            sub_host = None
+                        
+                        # Open log files for this subscriber
+                        sub_stdout = open(f"{base_dir}/sub{sub_id}{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                        sub_stderr = open(f"{base_dir}/sub{sub_id}{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                        
+                        sub_cmd = [
+                            "./main" if not sub_host else remote_binary_path,
+                            "-qos", "1",
+                            "-action", "sub",
+                            "-publishers", str(n_pubs),
+                            "-subscribers", str(n_subs),  # Each process has 1 subscriber
+                            "-message=" + str(message_count),
+                            "-rate", str(rate),
+                            "-iterations", "1",
+                            "-chk=" + chk,
+                            "-time", str(ex_time),
+                            "-out", sub_out,
+                            "-nodeid", f"{sub_id}",
+                            f"-async={async_flag}",
+                        ]
+                        
+                        # Add broker flag if broker address is not localhost
+                        if broker_address != 'localhost':
+                            sub_cmd.extend(["-broker", f"tcp://{broker_address}:1883"])
+                        print(f"Starting subscriber {sub_id}/{n_subs} on {sub_host or 'local'}: {' '.join(sub_cmd)}")
+                        
+                        try:
+                            sub_proc, s_host, s_stdout, s_stderr = spawn_process(
+                                sub_cmd, sub_host, remote_work_dir, sub_stdout, sub_stderr, ssh_options
+                            )
+                            sub_procs.append((sub_proc, sub_id, s_host))
+                            all_procs.append((sub_proc, f"subscriber{sub_id}", s_host))
+                            
+                            # Track remote files
+                            if s_host:
+                                remote_sub_out = f"{remote_work_dir}/cmd/subchk/{experiment_name}/"
+                                remote_files_to_copy.append((s_host, [s_stdout, s_stderr, remote_sub_out], base_dir))
+                            else:
+                                log_files.extend([sub_stdout, sub_stderr])
+                                
+                        except Exception as e:
+                            print(f"  Subscriber {sub_id} failed to start: {e}")
+                            # Clean up all and skip
+                            for sp, _, _ in sub_procs:
+                                sp.terminate()
+                                sp.wait(timeout=2)
+                            broker_proc.terminate()
+                            broker_proc.wait(timeout=5)
+                            # Close all log files
+                            for lf in log_files:
+                                if lf and not lf.closed:
+                                    lf.close()
+                            continue
 
-                print(f"\n{'='*60}\n")
+                    # Give subscribers a moment to connect
+                    time.sleep(1.0)
+
+                    # ---------- Start individual publishers ----------
+                    pub_procs = []
+                    for pub_id in range(1, n_pubs + 1):
+                        pub_out = f"{experiment_name}/pub{pub_id}"
+                        
+                        # Determine host for this publisher
+                        if mode == 'distributed' and publisher_hosts:
+                            pub_host = publisher_hosts[(pub_id - 1) % len(publisher_hosts)]
+                        else:
+                            pub_host = None
+                        
+                        # Open log files for this publisher
+                        pub_stdout = open(f"{base_dir}/pub{pub_id}{'_chk' if chk == 'true' else ''}_stdout_{n_pubs}_{n_subs}_{rate}.log", "w")
+                        pub_stderr = open(f"{base_dir}/pub{pub_id}{'_chk' if chk == 'true' else ''}_stderr_{n_pubs}_{n_subs}_{rate}.log", "w")
+                        
+                        pub_cmd = [
+                            "./main" if not pub_host else remote_binary_path,
+                            "-qos", "1",
+                            "-action", "pub",
+                            "-publishers", str(n_pubs),
+                            "-subscribers", str(n_subs),
+                            "-message=" + str(message_count),
+                            "-rate", str(rate),
+                            "-iterations", "1",
+                            "-chk=" + chk,
+                            "-time", str(ex_time),
+                            "-out", pub_out,
+                            "-nodeid", f"{pub_id}",
+                            f"-async={async_flag}",
+                        ]
+                        
+                        # Add broker flag if broker address is not localhost
+                        if broker_address != 'localhost':
+                            pub_cmd.extend(["-broker", f"tcp://{broker_address}:1883"])
+                        print(f"Starting publisher {pub_id}/{n_pubs} on {pub_host or 'local'}: {' '.join(pub_cmd)}")
+                        
+                        try:
+                            pub_proc, p_host, p_stdout, p_stderr = spawn_process(
+                                pub_cmd, pub_host, remote_work_dir, pub_stdout, pub_stderr, ssh_options
+                            )
+                            pub_procs.append((pub_proc, pub_id, p_host))
+                            all_procs.append((pub_proc, f"publisher{pub_id}", p_host))
+                            
+                            # Track remote files
+                            if p_host:
+                                remote_pub_out = f"{remote_work_dir}/cmd/subchk/{experiment_name}/"
+                                remote_files_to_copy.append((p_host, [p_stdout, p_stderr, remote_pub_out], base_dir))
+                            else:
+                                log_files.extend([pub_stdout, pub_stderr])
+                                
+                        except Exception as e:
+                            print(f"  Publisher {pub_id} failed to start: {e}")
+                            # Clean up and skip
+                            for pp, _, _ in pub_procs:
+                                pp.terminate()
+                                pp.wait(timeout=2)
+                            for sp, _, _ in sub_procs:
+                                sp.terminate()
+                                sp.wait(timeout=2)
+                            broker_proc.terminate()
+                            broker_proc.wait(timeout=5)
+                            for lf in log_files:
+                                if lf and not lf.closed:
+                                    lf.close()
+                            continue
+
+                    # ---------- Start CPU time-series monitor in background ----------
+                    cpu_csv = os.path.join(
+                        base_dir,
+                        f"cpu{'_chk' if str(chk).lower() == 'true' else ''}_{n_pubs}_{n_subs}_{message_count}_{rate}_1.csv",
+                    )
+                    monitor_thread = threading.Thread(
+                        target=monitor_cpu_timeseries,
+                        args=(
+                            all_procs,
+                            cpu_csv,
+                            0.1,  # sampling interval (seconds)
+                        ),
+                        daemon=True,
+                    )
+                    monitor_thread.start()
+                    print(f"CPU time-series will be logged to: {cpu_csv}")
+
+                    # Wait for all publishers to finish
+                    for pub_proc, pub_id, pub_host in pub_procs:
+                        returncode = pub_proc.wait()
+                        print(f"Publisher {pub_id} on {pub_host or 'local'} finished with return code: {returncode}")
+                        if returncode != 0:
+                            print(f"Publisher {pub_id} FAILED - Check logs!")
+                            if pub_host:
+                                print(f"  Remote log location: {remote_work_dir}/pub{pub_id}_chk_stderr_1_1_{rate}.log")
+                    
+                    for sub_proc, sub_id, sub_host in sub_procs:
+                        returncode = sub_proc.wait()
+                        print(f"Subscriber {sub_id} on {sub_host or 'local'} finished with return code: {returncode}")
+                        if returncode != 0:
+                            print(f"Subscriber {sub_id} FAILED - Check logs!")
+                            if sub_host:
+                                print(f"  Remote log location: {remote_work_dir}/sub{sub_id}_chk_stderr_1_1_{rate}.log")
+
+                    # Stop broker
+                    print("Stopping broker...")
+                    try:
+                        if mode == 'local' or broker_host == 'localhost':
+                            if os.name == "nt":
+                                broker_proc.send_signal(signal.CTRL_BREAK_EVENT)
+                            else:
+                                broker_proc.send_signal(signal.SIGINT)
+                        else:
+                            # Remote broker - send signal via SSH
+                            broker_proc.terminate()
+                    except (ValueError, OSError) as e:
+                        print(f"Signal failed: {e}, using terminate")
+                        broker_proc.terminate()
+
+                    # Wait for clean shutdown
+                    try:
+                        broker_proc.wait(timeout=5)
+                        print("Broker stopped cleanly")
+                    except subprocess.TimeoutExpired:
+                        print("Force killing broker")
+                        broker_proc.kill()
+                        broker_proc.wait()
+                        print("Broker killed")
+
+                    # Wait for CPU monitor to finish
+                    monitor_thread.join(timeout=2)
+                    print("CPU monitoring finished")
+                    if monitor_thread.is_alive():
+                        print("\n CPU monitor did not finish")
+
+                    # Close all local log files
+                    for lf in log_files:
+                        if lf and not lf.closed:
+                            lf.close()
+
+                    # ---------- Copy remote files back ----------
+                    if mode == 'distributed' and remote_files_to_copy:
+                        print("\nCopying remote files back to broker...")
+                        # Group by host for efficiency
+                        host_files = {}
+                        for host, paths, local_dir in remote_files_to_copy:
+                            if host not in host_files:
+                                host_files[host] = []
+                            host_files[host].append((paths, local_dir))
+                        
+                        for host, items in host_files.items():
+                            print(f"  Copying from {host}...")
+                            for paths, local_dir in items:
+                                for path in paths:
+                                    if path:
+                                        # Check if it's a file (has extension like .log, .csv, .bin)
+                                        if path.endswith('.log') or path.endswith('.csv') or path.endswith('.bin'):
+                                            copy_remote_files(host, [path], local_dir, ssh_options)
+                                        else:
+                                            # It's a directory (output directories don't have extensions)
+                                            copy_remote_directory(host, path, local_dir, ssh_options)
+
+                    print(f"\n{'='*60}\n")
+    
+    finally:
+        # Always reset network latency at the end
+        if mode == 'distributed' and latency_ms > 0:
+            reset_network_latency(all_hosts, ssh_options)
     
     return results
 
@@ -569,7 +692,8 @@ if __name__ == "__main__":
     with open("cmd/subchk/configs.yml", 'r') as f:
         data = yaml.safe_load(f)
         configs = data['tests']
-        
+    # Uncomment next line to run only last config for testing:
+    # configs = [configs[-1]]
     for cfg in configs:
         print(f"\n########## CONFIG: {cfg['name']} ##########\n")
         try:
