@@ -45,13 +45,15 @@ func (pr *PingrespPacket) String() string {
 func (pr *PingrespPacket) Write(w io.Writer) error {
 	//PubSubChk
 	var body bytes.Buffer
-	var err error
 
-	//I guess no need to unpack in the client?
 	pr.FixedHeader.RemainingLength = body.Len()
-	packet := pr.FixedHeader.pack()
-	//PubSubChk - Writes the body (which was not there in the original protocol)
-	packet.Write(body.Bytes())
+	packet, err := pr.FixedHeader.pack()
+	if err != nil {
+		return err
+	}
+	if body.Len() > 0 {
+		packet.Write(body.Bytes())
+	}
 	_, err = packet.WriteTo(w)
 
 	return err

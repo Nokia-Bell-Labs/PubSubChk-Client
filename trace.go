@@ -19,7 +19,9 @@
 package mqtt
 
 import (
-	"log"
+	"context"
+	"io"
+	"log/slog"
 )
 
 type (
@@ -38,26 +40,81 @@ type (
 func (NOOPLogger) Println(v ...interface{})               {}
 func (NOOPLogger) Printf(format string, v ...interface{}) {}
 
-// Internal levels of library output that are initialised to print to standard output.
-// You can override these to use your own logger if desired.
-
-// StdLogger implements Logger using the standard library's log package.
-type StdLogger struct {
-	prefix string
-	logger *log.Logger
-}
-
-func (l *StdLogger) Println(v ...interface{}) {
-	l.logger.Println(append([]interface{}{l.prefix}, v...)...)
-}
-
-func (l *StdLogger) Printf(format string, v ...interface{}) {
-	l.logger.Printf(l.prefix+" "+format, v...)
-}
-
+// Internal levels of library output that are initialised to not print
+// anything but can be overridden by programmer
 var (
-	ERROR    Logger = NOOPLogger{} //&StdLogger{prefix: "[ERROR]", logger: log.New(os.Stdout, "", log.LstdFlags)}
-	CRITICAL Logger = NOOPLogger{} //&StdLogger{prefix: "[CRITICAL]", logger: log.New(os.Stdout, "", log.LstdFlags)}
-	WARN     Logger = NOOPLogger{} //&StdLogger{prefix: "[WARN]", logger: log.New(os.Stdout, "", log.LstdFlags)}
-	DEBUG    Logger = NOOPLogger{} //&StdLogger{prefix: "[DEBUG]", logger: log.New(os.Stdout, "", log.LstdFlags)} //NOOPLogger{}
+	ERROR    Logger = NOOPLogger{}
+	CRITICAL Logger = NOOPLogger{}
+	WARN     Logger = NOOPLogger{}
+	DEBUG    Logger = NOOPLogger{}
 )
+
+var noopSLogger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{}))
+
+type logWriter struct {
+	l Logger
+}
+
+func (w logWriter) Write(p []byte) (n int, err error) {
+	w.l.Printf("%s", string(p))
+	return len(p), nil
+}
+
+// LogWrapper implements slog.Handler to bridge slog logging to legacy Logger interfaces
+type LogWrapper struct {
+	handler  slog.Handler
+	ERROR    slog.Handler
+	CRITICAL slog.Handler
+	WARN     slog.Handler
+	DEBUG    slog.Handler
+}
+
+// NewLogWrapper creates a new LogWrapper that bridges slog to legacy loggers
+func NewLogWrapper(handler slog.Handler) *LogWrapper {
+	return &LogWrapper{
+		handler:  handler,
+		ERROR:    slog.NewTextHandler(logWriter{ERROR}, &slog.HandlerOptions{}),
+		CRITICAL: slog.NewTextHandler(logWriter{CRITICAL}, &slog.HandlerOptions{}),
+		WARN:     slog.NewTextHandler(logWriter{WARN}, &slog.HandlerOptions{}),
+		DEBUG:    slog.NewTextHandler(logWriter{DEBUG}, &slog.HandlerOptions{}),
+	}
+}
+
+func (w *LogWrapper) Enabled(ctx context.Context, level slog.Level) bool {
+	return w.handler.Enabled(ctx, level)
+}
+
+func (w *LogWrapper) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &LogWrapper{
+		handler:  w.handler.WithAttrs(attrs),
+		ERROR:    w.ERROR.WithAttrs(attrs),
+		CRITICAL: w.CRITICAL.WithAttrs(attrs),
+		WARN:     w.WARN.WithAttrs(attrs),
+		DEBUG:    w.DEBUG.WithAttrs(attrs),
+	}
+}
+
+func (w *LogWrapper) WithGroup(name string) slog.Handler {
+	return &LogWrapper{
+		handler:  w.handler.WithGroup(name),
+		ERROR:    w.ERROR.WithGroup(name),
+		CRITICAL: w.CRITICAL.WithGroup(name),
+		WARN:     w.WARN.WithGroup(name),
+		DEBUG:    w.DEBUG.WithGroup(name),
+	}
+}
+
+func (w *LogWrapper) Handle(ctx context.Context, record slog.Record) error {
+	switch {
+	case record.Level == slog.LevelError:
+		w.ERROR.Handle(ctx, record)
+	case record.Level == slog.LevelWarn:
+		w.CRITICAL.Handle(ctx, record)
+	case record.Level == slog.LevelInfo:
+		w.WARN.Handle(ctx, record)
+	case record.Level == slog.LevelDebug:
+		w.DEBUG.Handle(ctx, record)
+	}
+
+	return w.handler.Handle(ctx, record)
+}

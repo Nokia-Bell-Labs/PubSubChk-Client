@@ -54,8 +54,13 @@ func (pr *MembershipCheckreqPacket) Write(w io.Writer) error {
 		}
 	}
 	pr.FixedHeader.RemainingLength = body.Len()
-	packet := pr.FixedHeader.pack()
-	packet.Write(body.Bytes()) //PubSubChk: Writes the body (which was not there in the original protocol)
+	packet, err := pr.FixedHeader.pack()
+	if err != nil {
+		return err
+	}
+	if body.Len() > 0 {
+		packet.Write(body.Bytes())
+	}
 	_, err = packet.WriteTo(w)
 
 	return err
@@ -110,8 +115,13 @@ func (pr *MultiAckreqPacket) Write(w io.Writer) error {
 	}
 
 	pr.FixedHeader.RemainingLength = body.Len()
-	packet := pr.FixedHeader.pack()
-	packet.Write(body.Bytes()) //PubSubChk: Writes the body (which was not there in the original protocol)
+	packet, err := pr.FixedHeader.pack()
+	if err != nil {
+		return err
+	}
+	if body.Len() > 0 {
+		packet.Write(body.Bytes())
+	}
 	_, err = packet.WriteTo(w)
 
 	return err

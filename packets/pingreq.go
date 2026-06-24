@@ -39,7 +39,6 @@ func (pr *PingreqPacket) String() string {
 func (pr *PingreqPacket) Write(w io.Writer) error {
 	//PubSubChk - Body is new in PINGREQ
 	var body bytes.Buffer
-	var err error
 
 	if pr.Qos == 1 { // QoS field to encode MembershipRequest
 		body.Write(encodeUint16(pr.MessageID))
@@ -48,8 +47,13 @@ func (pr *PingreqPacket) Write(w io.Writer) error {
 		}
 	}
 	pr.FixedHeader.RemainingLength = body.Len()
-	packet := pr.FixedHeader.pack()
-	packet.Write(body.Bytes()) //PubSubChk: Writes the body (which was not there in the original protocol)
+	packet, err := pr.FixedHeader.pack()
+	if err != nil {
+		return err
+	}
+	if body.Len() > 0 {
+		packet.Write(body.Bytes())
+	}
 	_, err = packet.WriteTo(w)
 
 	return err

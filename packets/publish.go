@@ -55,7 +55,10 @@ func (p *PublishPacket) Write(w io.Writer) error {
 		body.Write(encodeBytes(p.Signature)) //if PubSubChk enabled, the trailing 48 bytes are the signature. No need to specify the length
 	}
 	p.FixedHeader.RemainingLength = body.Len() + len(p.Payload)
-	packet := p.FixedHeader.pack()
+	packet, err := p.FixedHeader.pack()
+	if err != nil {
+		return err
+	}
 	packet.Write(body.Bytes())
 	packet.Write(p.Payload)
 

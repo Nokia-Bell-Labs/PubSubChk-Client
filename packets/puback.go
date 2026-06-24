@@ -40,7 +40,10 @@ func (pa *PubackPacket) Write(w io.Writer) error {
 	if pa.Signature != nil {
 		pa.FixedHeader.RemainingLength += len(encodeBytes(pa.Signature)) //PubSubChk
 	}
-	packet := pa.FixedHeader.pack()
+	packet, err := pa.FixedHeader.pack()
+	if err != nil {
+		return err
+	}
 	packet.Write(encodeUint16(pa.MessageID))
 	if pa.Signature != nil {
 		packet.Write(encodeBytes(pa.Signature)) //PubSubChk

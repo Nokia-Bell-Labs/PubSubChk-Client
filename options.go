@@ -24,7 +24,9 @@ package mqtt
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -71,6 +73,9 @@ type ConnectionAttemptHandler func(broker *url.URL, tlsCfg *tls.Config) *tls.Con
 // Does not carry out any MQTT specific handshakes.
 type OpenConnectionFunc func(uri *url.URL, options ClientOptions) (net.Conn, error)
 
+// ConnectionNotificationHandler is invoked for any type of connection event.
+type ConnectionNotificationHandler func(Client, ConnectionNotification)
+
 // ClientOptions contains configurable options for an Client. Note that these should be set using the
 // relevant methods (e.g. AddBroker) rather than directly. See those functions for information on usage.
 // WARNING: Create the below using NewClientOptions unless you have a compelling reason not to. It is easy
@@ -102,7 +107,7 @@ type ClientOptions struct {
 	MembershipChkInterval    time.Duration // PubSubChk
 	MultiAckInterval         time.Duration // PubSubChk
 	PingTimeout              time.Duration
-	ConnectTimeout           time.Duration
+	ConnectTimeout           time.Duration // duration of 0 never times out
 	MaxReconnectInterval     time.Duration
 	AutoReconnect            bool
 	ConnectRetryInterval     time.Duration
@@ -113,19 +118,20 @@ type ClientOptions struct {
 	OnConnectionLost         ConnectionLostHandler
 	OnReconnecting           ReconnectHandler
 	OnConnectAttempt         ConnectionAttemptHandler
-	WriteTimeout             time.Duration
+	OnConnectionNotification ConnectionNotificationHandler
+	WriteTimeout             time.Duration // duration of 0 never times out
 	MessageChannelDepth      uint
 	ResumeSubs               bool
 	HTTPHeaders              http.Header
 	WebsocketOptions         *WebsocketOptions
-	MaxResumePubInFlight     int // // 0 = no limit; otherwise this is the maximum simultaneous messages sent while resuming
+	MaxResumePubInFlight     int // 0 = no limit; otherwise this is the maximum simultaneous messages sent while resuming
 	Dialer                   *net.Dialer
 	CustomOpenConnectionFn   OpenConnectionFunc
 	AutoAckDisabled          bool
 	AsyncClocks              bool
 	AsyncSignatureValidation bool // PubSubChk: if true, signature validation is done after ack, in a separate go routine
 	Silent                   bool // PubSubChk: if true, suppresses log output
-
+	Logger                   *slog.Logger
 }
 
 // NewClientOptions will create a new ClientClientOptions type with some
@@ -168,6 +174,7 @@ func NewClientOptions() *ClientOptions {
 		OnConnect:                nil,
 		OnConnectionLost:         DefaultConnectionLostHandler,
 		OnConnectAttempt:         nil,
+		OnConnectionNotification: nil,
 		WriteTimeout:             0, // 0 represents timeout disabled
 		ResumeSubs:               false,
 		HTTPHeaders:              make(map[string][]string),
@@ -178,6 +185,9 @@ func NewClientOptions() *ClientOptions {
 		AsyncClocks:              false, //PubSubChk
 		AsyncSignatureValidation: false, // PubSubChk
 		Silent:                   false, // PubSubChk
+		Logger: slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+			Level: slog.LevelDebug,
+		})),
 	}
 	return o
 }
@@ -295,6 +305,8 @@ func (o *ClientOptions) SetCleanSession(clean bool) *ClientOptions {
 // Note that setting this to true does not guarantee in-order delivery
 // (this is subject to broker settings like "max_inflight_messages=1" in mosquitto)
 // and if true then handlers must not block.
+// Some stores do not support SetOrderMatters(true) meaning that ordering may be lost
+// upon reconnection (MemoryStore does not, see OrderedMemoryStore or FileStore)
 func (o *ClientOptions) SetOrderMatters(order bool) *ClientOptions {
 	o.Order = order
 	return o
@@ -414,6 +426,13 @@ func (o *ClientOptions) SetConnectionAttemptHandler(onConnectAttempt ConnectionA
 	return o
 }
 
+// SetConnectionNotificationHandler sets the ConnectionNotificationHandler callback to receive all types of connection
+// events.
+func (o *ClientOptions) SetConnectionNotificationHandler(onConnectionNotification ConnectionNotificationHandler) *ClientOptions {
+	o.OnConnectionNotification = onConnectionNotification
+	return o
+}
+
 // SetWriteTimeout puts a limit on how long a mqtt publish should block until it unblocks with a
 // timeout error. A duration of 0 never times out. Default never times out
 func (o *ClientOptions) SetWriteTimeout(t time.Duration) *ClientOptions {
@@ -455,8 +474,10 @@ func (o *ClientOptions) SetConnectRetryInterval(t time.Duration) *ClientOptions 
 // SetConnectRetry sets whether the connect function will automatically retry the connection
 // in the event of a failure (when true the token returned by the Connect function will
 // not complete until the connection is up or it is cancelled)
-// If ConnectRetry is true then subscriptions should be requested in OnConnect handler
-// Setting this to TRUE permits messages to be published before the connection is established
+// If ConnectRetry is true:
+//   - subscriptions should be requested in OnConnect handler
+//   - messages may be published (i.e. Publish will not return error) before the connection is established
+//   - disconnect must be called should you wish to abort the connection process
 func (o *ClientOptions) SetConnectRetry(a bool) *ClientOptions {
 	o.ConnectRetry = a
 	return o
@@ -518,5 +539,13 @@ func (o *ClientOptions) SetAutoAckDisabled(autoAckDisabled bool) *ClientOptions 
 
 func (o *ClientOptions) SetAsyncSignatureValidation(valid bool) *ClientOptions {
 	o.AsyncSignatureValidation = valid
+	return o
+}
+
+// SetLogger sets the logger instance used by the client.
+//
+// By default, no logger is configured.
+func (o *ClientOptions) SetLogger(logger *slog.Logger) *ClientOptions {
+	o.Logger = logger
 	return o
 }
